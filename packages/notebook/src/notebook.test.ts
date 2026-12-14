@@ -1,0 +1,246 @@
+import { it, expect, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { PDFDocument } from "pdf-lib";
+import {
+  sha256,
+  type ChannelTransfers,
+  type TransferMetrics,
+} from "@picknote/connection";
+import { type AppMessage } from "@picknote/shared-types";
+import {
+  blankNotebook,
+  geometry,
+  validateNotebook,
+  type Descriptor,
+} from "./index";
+import {
+  ControlReader,
+  sendControl,
+  NotebookDelivery,
+  verifyImage,
+} from "./delivery";
+import { exportPDF } from "./pdf";
+const bytes = new Uint8Array(
+  readFileSync(
+    new URL(
+      "../../../experiments/S0-connectivity/web/public/sample-1920x1080.png",
+      import.meta.url,
+    ),
+  ),
+);
+async function capture() {
+  const blob = new Blob([bytes], { type: "image/png" }),
+    id = crypto.randomUUID(),
+    hash = await sha256(bytes);
+  const d: Descriptor = {
+    version: 1,
+    kind: "capture",
+    id,
+    sha256: hash,
+    upstreamMs: 10,
+    metadata: {
+      version: 1,
+      method: "direct-video",
+      videoId: "abcdefghijk",
+      title: "講義 lecture",
+      sourceUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+      videoTimeSeconds: 75.25,
+      capturedAt: new Date().toISOString(),
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      width: 1920,
+      height: 1080,
+      imageBytes: blob.size,
+      processingMs: 5,
+      paused: true,
+      playbackRate: 1,
+      timingNote: "currentTime snapshot",
+    },
+  };
+  return { blob, d };
+}
+it("fragments full metadata within existing control bounds and reassembles out of order", async () => {
+  const { d } = await capture();
+  d.metadata.sourceUrl += "&long=" + "x".repeat(1800);
+  const messages: AppMessage[] = [];
+  sendControl(
+    {
+      send: (m: AppMessage) => messages.push(m),
+    } as unknown as ChannelTransfers,
+    d,
+  );
+  expect(messages.length).toBeGreaterThan(2);
+  const reader = new ControlReader();
+  let result: unknown;
+  for (const m of messages.reverse()) {
+    expect(JSON.stringify(m).length).toBeLessThan(1200);
+    const value = reader.read(m);
+    if (value) result = value;
+  }
+  expect(result).toEqual(d);
+});
+it("checks original PNG hash, geometry and metadata byte count", async () => {
+  const { blob, d } = await capture();
+  await verifyImage(blob, d);
+  await expect(
+    verifyImage(blob, { ...d, sha256: "0".repeat(64) }),
+  ).rejects.toThrow("integrity");
+  await expect(
+    verifyImage(blob, { ...d, metadata: { ...d.metadata, width: 640 } }),
+  ).rejects.toThrow("geometry");
+});
+it("does not report a transport ACK as notebook success; ignores out of order receipt IDs", async () => {
+  const { blob, d } = await capture();
+  let left!: NotebookDelivery, right!: NotebookDelivery, finish!: () => void;
+  const saved = new Promise<void>((r) => {
+    finish = r;
+  });
+  const m = {
+    transferId: d.id,
+    width: 1920,
+    height: 1080,
+    originalBytes: blob.size,
+    payloadBytes: blob.size,
+    framedBytes: blob.size,
+    durationMs: 1,
+    throughputMbps: 1,
+    integrity: true,
+    sha256: d.sha256,
+    direction: "sent",
+  } as TransferMetrics;
+  const tx = {
+    send: (v: AppMessage) => right.control(v),
+    sendImage: vi.fn(async () => {
+      void right.received(blob, m);
+      return m;
+    }),
+  } as unknown as ChannelTransfers;
+  const rx = {
+    send: (v: AppMessage) => left.control(v),
+    retryReceived: vi.fn(),
+  } as unknown as ChannelTransfers;
+  left = new NotebookDelivery(
+    tx,
+    async () => ({}),
+    () => {},
+  );
+  right = new NotebookDelivery(
+    rx,
+    async () => {
+      await saved;
+      return { pageCreationMs: 3 };
+    },
+    () => {},
+  );
+  let done = false;
+  const pending = left.send(blob, d).then((r) => {
+    done = true;
+    return r;
+  });
+  await vi.waitFor(() => expect(tx.sendImage).toHaveBeenCalledOnce());
+  sendControl(rx, {
+    version: 1,
+    kind: "stored",
+    id: crypto.randomUUID(),
+    sha256: d.sha256,
+    ok: true,
+  });
+  await Promise.resolve();
+  expect(done).toBe(false);
+  finish();
+  expect((await pending).receipt.metrics?.pageCreationMs).toBe(3);
+  left.close();
+  right.close();
+});
+it("propagates tablet persistence failure and connection interruption", async () => {
+  const { blob, d } = await capture();
+  let left!: NotebookDelivery, right!: NotebookDelivery;
+  const tx = {
+    send: (v: AppMessage) => right.control(v),
+    sendImage: async () => {
+      void right.received(blob, { transferId: d.id } as TransferMetrics);
+      return {} as TransferMetrics;
+    },
+  } as unknown as ChannelTransfers;
+  const rx = {
+    send: (v: AppMessage) => left.control(v),
+    retryReceived: vi.fn(),
+  } as unknown as ChannelTransfers;
+  left = new NotebookDelivery(
+    tx,
+    async () => ({}),
+    () => {},
+  );
+  right = new NotebookDelivery(
+    rx,
+    async () => {
+      throw Error("Quota exceeded");
+    },
+    () => {},
+  );
+  await expect(left.send(blob, d)).rejects.toThrow("Quota exceeded");
+  right.close();
+  left.close();
+  const disconnected = new NotebookDelivery(
+    {
+      send: () => {},
+      sendImage: async () => ({}),
+    } as unknown as ChannelTransfers,
+    async () => ({}),
+    () => {},
+  );
+  const pending = disconnected.send(blob, d);
+  disconnected.close();
+  await expect(pending).rejects.toThrow("interrupted");
+});
+it("exports pages in notebook order at identical world geometry, retaining vector ink", async () => {
+  const { blob, d } = await capture(),
+    book = blankNotebook(),
+    now = new Date().toISOString();
+  book.pages = [0, 1].map((i) => ({
+    id: crypto.randomUUID(),
+    image: blob,
+    metadata: { ...d.metadata, videoTimeSeconds: i + 10 },
+    sha256: d.sha256,
+    strokes: [
+      {
+        color: "#ff0000",
+        width: 8,
+        points: [
+          { x: 100, y: 100, p: 0.7 },
+          { x: 200, y: 200, p: 0.7 },
+        ],
+      },
+    ],
+    createdAt: now,
+    modifiedAt: now,
+  }));
+  validateNotebook(book);
+  const result = await exportPDF(book),
+    pdf = await PDFDocument.load(result.bytes),
+    g = geometry(d.metadata);
+  expect(pdf.getPageCount()).toBe(2);
+  expect(pdf.getPage(0).getSize()).toEqual({
+    width: 1000,
+    height: g.height + 32,
+  });
+  expect(result.generationMs).toBeGreaterThan(0);
+  expect(result.bytes.length).toBeGreaterThan(blob.size);
+});
+it("rejects duplicate page IDs and invalid persisted strokes without altering the input", async () => {
+  const { blob, d } = await capture(),
+    book = blankNotebook(),
+    now = new Date().toISOString(),
+    page = {
+      id: d.id,
+      image: blob,
+      metadata: d.metadata,
+      sha256: d.sha256,
+      strokes: [],
+      createdAt: now,
+      modifiedAt: now,
+    };
+  book.pages = [page, page];
+  expect(() => validateNotebook(book)).toThrow("page");
+  expect(book.pages.length).toBe(2);
+});

@@ -1,0 +1,19 @@
+{
+  "name": "@picknote/notebook",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./storage": "./src/storage.ts",
+    "./pdf": "./src/pdf.ts",
+    "./delivery": "./src/delivery.ts"
+  },
+  "dependencies": {
+    "@picknote/connection": "workspace:*",
+    "@picknote/shared-types": "workspace:*",
+    "@picknote/handwriting": "workspace:*",
+    "zod": "4.6.7",
+    "pdf-lib": "1.17.1"
+  }
+}

@@ -1,0 +1,60 @@
+import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { geometry, validateNotebook, type Notebook } from "./index";
+export async function exportPDF(
+  notebook: Notebook,
+  onProgress?: (progress: { completed: number; total: number }) => void,
+) {
+  validateNotebook(notebook);
+  if (!notebook.pages.length)
+    throw Error("Capture at least one page before export");
+  const start = performance.now(),
+    pdf = await PDFDocument.create(),
+    font = await pdf.embedFont(StandardFonts.Helvetica);
+  pdf.setTitle(notebook.title);
+  pdf.setProducer("PickNote combined feasibility");
+  for (const [index, p] of notebook.pages.entries()) {
+    onProgress?.({ completed: index, total: notebook.pages.length });
+    // Yield between pages so tablet progress text can paint during generation.
+    if (onProgress)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const g = geometry(p.metadata),
+      footer = 32,
+      h = g.height + footer,
+      page = pdf.addPage([g.width, h]);
+    const image = await pdf.embedPng(await p.image.arrayBuffer());
+    page.drawImage(image, {
+      x: 0,
+      y: h - g.imageHeight,
+      width: g.width,
+      height: g.imageHeight,
+    });
+    for (const s of p.strokes) {
+      const color = rgb(
+        parseInt(s.color.slice(1, 3), 16) / 255,
+        parseInt(s.color.slice(3, 5), 16) / 255,
+        parseInt(s.color.slice(5, 7), 16) / 255,
+      );
+      s.points.forEach((b, i) => {
+        const a = s.points[Math.max(0, i - 1)],
+          thickness = s.width * (0.2 + (0.8 * (a.p + b.p)) / 2);
+        page.drawLine({
+          start: { x: a.x, y: h - a.y },
+          end: { x: b.x, y: h - b.y },
+          thickness,
+          color,
+        });
+        page.drawCircle({ x: b.x, y: h - b.y, size: thickness / 2, color });
+      });
+    }
+    page.drawText(
+      `${notebook.pages.indexOf(p) + 1} | ${p.metadata.videoId} @ ${p.metadata.videoTimeSeconds.toFixed(3)}s`,
+      { x: 20, y: 10, size: 12, font, color: rgb(0.15, 0.2, 0.3) },
+    );
+  }
+  onProgress?.({
+    completed: notebook.pages.length,
+    total: notebook.pages.length,
+  });
+  if (onProgress) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  return { bytes: await pdf.save(), generationMs: performance.now() - start };
+}
