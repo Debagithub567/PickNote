@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "PickNote S2 \u2014 frame capture experiment",
+  "version": "0.0.2",
+  "description": "Local video frame capture feasibility experiment. No notebook integration.",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "scripting"],
+  "action": {
+    "default_title": "PickNote S2: activate Pick frame if needed; otherwise capture a visible player crop"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*", "https://youtube.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
