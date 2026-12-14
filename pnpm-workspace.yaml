@@ -1,0 +1,6 @@
+packages:
+  - experiments/S0-connectivity/*
+  - packages/*
+  - experiments/S1-handwriting
+  - experiments/S2-youtube-capture
+  - experiments/combined-feasibility

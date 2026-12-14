@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.local
+.certs/
+playwright-report/
+test-results/
+coverage/
+.DS_Store
+test-results-s1/
+test-results-s2/
+experiments/S2-youtube-capture/.fixtures/
+test-results-combined/
+dist-extension/

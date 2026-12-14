@@ -1,0 +1,40 @@
+{
+  "name": "picknote",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "pnpm@10.17.1",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "test": "vitest run",
+    "test:browser": "playwright test",
+    "typecheck": "tsc --noEmit",
+    "build": "pnpm typecheck && pnpm --filter @picknote/s0-web build && pnpm --filter @picknote/s1-handwriting build && pnpm build:s2 && pnpm build:combined",
+    "lan": "node scripts/lan.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "dev:lan": "tsx scripts/dev-lan.ts",
+    "test:lan": "tsx experiments/S0-connectivity/signaling/src/lan-check.ts",
+    "dev:s1": "pnpm --filter @picknote/s1-handwriting dev",
+    "dev:s1:lan": "tsx scripts/dev-s1-lan.ts",
+    "test:s1:browser": "playwright test --config playwright.s1.config.ts",
+    "start:s1:lan": "pnpm --filter @picknote/s1-handwriting build && tsx scripts/dev-s1-lan.ts --preview",
+    "build:s2": "pnpm --filter @picknote/s2-youtube-capture build",
+    "test:s2:browser": "playwright test --config playwright.s2.config.ts",
+    "dev:combined": "tsx scripts/dev-combined.ts",
+    "dev:combined:lan": "tsx scripts/dev-combined-lan.ts",
+    "build:combined": "pnpm --filter @picknote/combined-feasibility build && pnpm --filter @picknote/combined-feasibility build:extension",
+    "test:combined:browser": "playwright test --config playwright.combined.config.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "^22.0.0",
+    "prettier": "3.10.2",
+    "tsx": "^4.21.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  },
+  "type": "module"
+}
