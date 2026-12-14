@@ -1,0 +1,23 @@
+{
+  "name": "@picknote/s0-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@picknote/shared-types": "workspace:*",
+    "@picknote/connection": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "vite": "8.4.2",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/qrcode": "^1.5.5"
+  }
+}

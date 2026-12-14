@@ -1,0 +1,99 @@
+{
+  "date": "2026-12-12",
+  "environment": "macOS 26.0.1 arm64; Node 22.23.2; Playwright 1.66.0 Chromium 160.0.8195.19; two isolated contexts on one Mac; localhost HTTP secure-context exception; no external ICE server",
+  "physicalDeviceTests": "NOT RUN",
+  "browserScenariosPassed": 5,
+  "measurements": {
+    "initial-metrics": {
+      "pairingMs": 239,
+      "receiver": {
+        "transferId": "7da9fb54-8002-4d7f-a60c-829626ccf908",
+        "width": 1920,
+        "height": 1080,
+        "originalBytes": 307200,
+        "payloadBytes": 307200,
+        "framedBytes": 308112,
+        "durationMs": 22,
+        "throughputMbps": 111.70909090909092,
+        "integrity": true,
+        "sha256": "b21a394da566f73e7033046cad199c715e71644ebac440a60e804b6ce999b86e",
+        "direction": "received"
+      },
+      "sender": {
+        "transferId": "7da9fb54-8002-4d7f-a60c-829626ccf908",
+        "width": 1920,
+        "height": 1080,
+        "originalBytes": 307200,
+        "payloadBytes": 307200,
+        "framedBytes": 308112,
+        "durationMs": 24,
+        "throughputMbps": 102.4,
+        "integrity": true,
+        "sha256": "b21a394da566f73e7033046cad199c715e71644ebac440a60e804b6ce999b86e",
+        "direction": "sent"
+      }
+    },
+    "recovery-metrics": {
+      "pairingMs": 232,
+      "ping": "ping: 14.60 ms",
+      "command": "command: 15.00 ms",
+      "signalingRecovery": true,
+      "dataChannelRecoveryMs": 824,
+      "refreshRecoveryMs": 61
+    },
+    "100-transfer-metrics": {
+      "images": 100,
+      "payloadBytes": 30720000,
+      "sha256": "b21a394da566f73e7033046cad199c715e71644ebac440a60e804b6ce999b86e",
+      "pairingMs": 183,
+      "wallDurationMs": 8483,
+      "senderAckMs": {
+        "min": 11.599999999627471,
+        "median": 21.199999999254942,
+        "p95": 22.90000000037253,
+        "max": 24.799999998882413
+      },
+      "receiverMs": {
+        "min": 10.900000000372529,
+        "median": 20.5,
+        "p95": 22.199999999254942,
+        "max": 23.199999999254942
+      },
+      "allUnderOneSecond": true,
+      "route": "direct (host / host)"
+    },
+    "format-and-large-metrics": [
+      {
+        "transferId": "314d726e-f44b-4720-af14-1a4d1cc6c95f",
+        "width": 1920,
+        "height": 1080,
+        "originalBytes": 1712444,
+        "payloadBytes": 1712444,
+        "framedBytes": 1717484,
+        "durationMs": 95.80000000074506,
+        "throughputMbps": 143.00158663771876,
+        "integrity": true,
+        "sha256": "2826f74dcf6cebfa1e12a6c6a5ca48cf6e5f1d4d85fb1ef8a16626a5309ed420",
+        "direction": "sent"
+      },
+      {
+        "transferId": "4750e25c-d765-478e-99f8-ee732e867e90",
+        "width": 1920,
+        "height": 1080,
+        "originalBytes": 7134829,
+        "payloadBytes": 7134829,
+        "framedBytes": 7155757,
+        "durationMs": 4122.5999999996275,
+        "throughputMbps": 13.845299568234891,
+        "integrity": true,
+        "sha256": "c3b16af1ecee57aa50104c1d6039f89ea8c00058617fb4f142d93ee6afb61a50",
+        "direction": "sent"
+      }
+    ],
+    "offline-metrics": {
+      "offlineRecoveryMs": 3833,
+      "hostRefreshRecovered": true,
+      "browserSimulationOnly": true
+    }
+  }
+}

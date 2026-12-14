@@ -1,0 +1,16 @@
+{
+  "name": "@picknote/s0-signaling",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@picknote/shared-types": "workspace:*",
+    "ws": "8.23.2"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1"
+  }
+}

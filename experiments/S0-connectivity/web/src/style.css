@@ -1,0 +1,57 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #172a3b;
+  background: #f4f6f8;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 900px;
+  margin: auto;
+  padding: 24px;
+}
+section {
+  background: white;
+  padding: 16px;
+  margin: 12px 0;
+  border: 1px solid #ccd5dd;
+  border-radius: 6px;
+}
+button,
+input {
+  font: inherit;
+  padding: 8px;
+  margin: 5px;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+label {
+  display: block;
+}
+input[type="text"],
+input:not([type]) {
+  width: min(90%, 600px);
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #e4eaf0;
+  padding: 12px;
+  max-height: 340px;
+  overflow: auto;
+}
+small {
+  overflow-wrap: anywhere;
+}
+p[role="alert"] {
+  background: #fff2c9;
+  padding: 12px;
+}
+.received {
+  max-width: 100%;
+}
