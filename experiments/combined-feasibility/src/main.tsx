@@ -1,0 +1,594 @@
+import { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import QRCode from "qrcode";
+import { sha256, type TransferMetrics } from "@picknote/connection";
+import {
+  type Descriptor,
+  type Notebook,
+  type Page,
+  descriptorSchema,
+} from "@picknote/notebook";
+import { NotebookStore } from "@picknote/notebook/storage";
+import { exportPDF } from "@picknote/notebook/pdf";
+import { verifyImage } from "@picknote/notebook/delivery";
+import { CombinedSession } from "./session";
+import { InkSurface } from "./InkSurface";
+import { bridgeSchema } from "./bridge";
+import "./style.css";
+function App() {
+  const tablet = new URLSearchParams(location.hash.slice(1)).has("session");
+  const [, render] = useState(0),
+    [logs, setLogs] = useState<string[]>([]),
+    [book, setBook] = useState<Notebook>(),
+    [active, setActive] = useState(""),
+    [writing, setWriting] = useState(false),
+    [qr, setQR] = useState(""),
+    [link, setLink] = useState(""),
+    [status, setStatus] = useState("Starting…"),
+    [measurements, setMeasurements] = useState<Record<string, unknown>>({}),
+    [exporting, setExporting] = useState(false),
+    [newSlides, setNewSlides] = useState(0),
+    [toolbar, setToolbar] = useState<HTMLDivElement | null>(null),
+    [exportStatus, setExportStatus] = useState(
+      "Export includes every saved slide and handwritten note.",
+    ),
+    [pdfReady, setPDFReady] = useState<{
+      url: string;
+      pages: number;
+      revision: string;
+    }>();
+  const flushInk = useRef<(() => Promise<void>) | undefined>(undefined),
+    latestId = useRef(""),
+    pdfURL = useRef("");
+  useEffect(
+    () => () => {
+      if (pdfURL.current) URL.revokeObjectURL(pdfURL.current);
+    },
+    [],
+  );
+  const displayWaiters = useRef(new Map<string, () => void>());
+  const connection = useRef<CombinedSession | undefined>(undefined),
+    store = useRef<NotebookStore | undefined>(undefined),
+    activeRef = useRef(""),
+    writingRef = useRef(false),
+    lastFailed = useRef<{ blob: Blob; d: Descriptor } | undefined>(undefined),
+    retry = useRef<() => Promise<void>>(async () => {});
+  const log = (s: string) => setLogs((old) => [s, ...old].slice(0, 80));
+  const select = (id: string) => {
+    if (writingRef.current) return;
+    activeRef.current = id;
+    setActive(id);
+    if (id === latestId.current) setNewSlides(0);
+  };
+  useEffect(() => {
+    let alive = true,
+      release: (() => void) | undefined;
+    const update = () => {
+      if (alive) render((n) => n + 1);
+    };
+    const known = (d: Descriptor) => {
+      const p = store.current?.notebook.pages.find((p) => p.id === d.id);
+      if (!p) return false;
+      if (
+        p.sha256 !== d.sha256 ||
+        JSON.stringify(p.metadata) !== JSON.stringify(d.metadata)
+      )
+        throw Error("Conflicting duplicate capture");
+      return true;
+    };
+    async function receive(blob: Blob, d: Descriptor, m: TransferMetrics) {
+      if (!store.current) throw Error("Tablet storage is not ready");
+      const start = performance.now(),
+        decodeStart = performance.now(),
+        bitmap = await createImageBitmap(blob),
+        decodeMs = performance.now() - decodeStart;
+      if (
+        bitmap.width !== d.metadata.width ||
+        bitmap.height !== d.metadata.height
+      ) {
+        bitmap.close();
+        throw Error("Decoded dimensions do not match");
+      }
+      bitmap.close();
+      const creationStart = performance.now(),
+        result = await store.current.add(d, blob),
+        pageCreationMs = performance.now() - creationStart;
+      if (!alive) throw Error("Tablet page closed before confirmation");
+      const displayDeferred = Number(
+        !!activeRef.current && activeRef.current !== result.page.id,
+      );
+      let displayed = Promise.resolve();
+      if (!activeRef.current) {
+        displayed = new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            displayWaiters.current.delete(result.page.id);
+            reject(Error("Page saved but display preparation timed out"));
+          }, 2000);
+          displayWaiters.current.set(result.page.id, () => {
+            clearTimeout(timer);
+            displayWaiters.current.delete(result.page.id);
+            resolve();
+          });
+        });
+      }
+      latestId.current = store.current.notebook.pages.at(-1)?.id ?? "";
+      setBook({ ...store.current.notebook });
+      if (!activeRef.current) select(result.page.id);
+      else if (!result.duplicate) setNewSlides((count) => count + 1);
+      setStatus(
+        result.duplicate
+          ? "Duplicate capture retained once"
+          : "New lecture page saved; current page unchanged",
+      );
+      // Allow React and the compositor to process the notification before confirming.
+      await displayed;
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      const metrics = {
+        hostToTabletReceiveMs: m.durationMs,
+        verificationMs: m.verificationMs ?? 0,
+        imageDecodeMs: decodeMs,
+        pageCreationMs,
+        tabletPreparationMs: performance.now() - start,
+        displayDeferred,
+        duplicate: Number(result.duplicate),
+      };
+      setMeasurements(metrics);
+      return metrics;
+    }
+    async function start() {
+      if (tablet) {
+        store.current = await NotebookStore.open();
+        if (!alive) {
+          store.current.close();
+          return;
+        }
+        latestId.current = store.current.notebook.pages.at(-1)?.id ?? "";
+        setBook({ ...store.current.notebook });
+        if (store.current.notebook.pages[0])
+          select(store.current.notebook.pages[0].id);
+      }
+      if (!alive) return;
+      const c = new CombinedSession(tablet, update, log, receive, known);
+      connection.current = c;
+      setStatus(
+        tablet
+          ? "Notebook recovered locally; pair or resume connection"
+          : "Open YouTube in this browser and pair a tablet",
+      );
+      const config = await fetch("/api/config").then((r) => r.json());
+      if (!alive) return;
+      c.peer.configuration = { iceServers: config.iceServers };
+      pairingBase = config.pairingBaseUrl ?? location.origin;
+      update();
+    }
+    let pairingBase = location.origin,
+      lastPair = "";
+    const pairing = setInterval(() => {
+      const c = connection.current;
+      if (!c || tablet) return;
+      try {
+        const url = c.pairing(pairingBase);
+        if (url === lastPair) return;
+        lastPair = url;
+        setLink(url);
+        if (url)
+          void QRCode.toDataURL(url).then((image) => {
+            if (alive) setQR(image);
+          });
+        else setQR("");
+      } catch {
+        log("Pairing URL unavailable; restart LAN configuration");
+      }
+    }, 200);
+    if (tablet) {
+      if (!navigator.locks)
+        setStatus("Storage editing requires browser Web Locks support");
+      else
+        void navigator.locks.request(
+          "picknote-combined-editor",
+          { ifAvailable: true },
+          async (lock) => {
+            if (!lock) {
+              setStatus("Close the other combined tablet tab before editing");
+              return;
+            }
+            try {
+              await start();
+              if (alive)
+                await new Promise<void>((resolve) => {
+                  release = resolve;
+                });
+            } catch (e) {
+              if (alive)
+                setStatus(
+                  "Storage unavailable or invalid; existing data preserved: " +
+                    String(e),
+                );
+            }
+          },
+        );
+    } else void start().catch((e) => setStatus(String(e)));
+    let queue = Promise.resolve(),
+      queued = 0;
+    async function deliver(blob: Blob, d: Descriptor) {
+      const c = connection.current;
+      if (!c?.ready || !c.delivery)
+        throw Error(
+          "Tablet is disconnected or session expired; pair/reconnect then retry",
+        );
+      const began = performance.now();
+      setStatus("Sending capture " + d.id.slice(0, 8) + "…");
+      const result = await c.delivery.send(blob, d);
+      const totalMs = performance.now() - began + d.upstreamMs;
+      const metrics = {
+        captureProcessingMs: d.metadata.processingMs,
+        hostToTabletAcknowledgedMs: result.transfer.durationMs,
+        ...result.receipt.metrics,
+        captureToNotebookReadyConfirmationMs: totalMs,
+        ...(result.receipt.metrics?.displayDeferred === 0
+          ? { captureToDisplayConfirmationMs: totalMs }
+          : {}),
+      };
+      setMeasurements(metrics);
+      setStatus("Tablet saved capture " + d.id.slice(0, 8));
+      lastFailed.current = undefined;
+      update();
+      return metrics.captureToNotebookReadyConfirmationMs;
+    }
+    retry.current = async () => {
+      const failed = lastFailed.current;
+      if (!failed) return;
+      try {
+        await deliver(failed.blob, failed.d);
+      } catch (e) {
+        setStatus("Retry not confirmed: " + String(e));
+      }
+    };
+    const onMessage = (e: MessageEvent) => {
+      if (
+        tablet ||
+        e.source !== window ||
+        e.origin !== location.origin ||
+        e.data?.type !== "combined-deliver"
+      )
+        return;
+      const parsed = bridgeSchema.safeParse({
+        ...e.data,
+        type: "combined-capture",
+      });
+      if (!parsed.success) return;
+      const raw = parsed.data,
+        received = performance.now(),
+        extensionToHostMs = Math.max(0, Date.now() - raw.sentAt);
+      const reply = (r: Record<string, unknown>) =>
+        window.postMessage(
+          { type: "combined-result", id: raw.id, ...r },
+          location.origin,
+        );
+      if (queued >= 4) {
+        reply({ ok: false, error: "Host capture queue full; wait then retry" });
+        return;
+      }
+      queued++;
+      queue = queue.then(async () => {
+        let blob: Blob | undefined, d: Descriptor | undefined;
+        try {
+          if (performance.now() - received > 18000)
+            throw Error("Queued capture expired; capture again");
+          const decodedBlob = await fetch(raw.image).then((r) => r.blob());
+          blob = decodedBlob;
+          d = descriptorSchema.parse({
+            version: 1,
+            kind: "capture",
+            id: raw.id,
+            metadata: raw.metadata,
+            sha256: await sha256(
+              new Uint8Array(await decodedBlob.arrayBuffer()),
+            ),
+            upstreamMs:
+              raw.metadata.processingMs +
+              raw.encodingMs +
+              extensionToHostMs +
+              performance.now() -
+              received,
+          });
+          await verifyImage(decodedBlob, d);
+          d.upstreamMs =
+            raw.metadata.processingMs +
+            raw.encodingMs +
+            extensionToHostMs +
+            performance.now() -
+            received;
+          const totalMs = await deliver(decodedBlob, d);
+          setMeasurements((old) => ({
+            ...old,
+            extensionToHostMs,
+            bridgeEncodingMs: raw.encodingMs,
+            hostQueueAndPreparationMs:
+              d!.upstreamMs -
+              raw.metadata.processingMs -
+              raw.encodingMs -
+              extensionToHostMs,
+          }));
+          reply({ ok: true, totalMs });
+        } catch (e) {
+          if (blob && d) lastFailed.current = { blob, d };
+          setStatus("Delivery not confirmed: " + String(e));
+          update();
+          reply({
+            ok: false,
+            error: (e instanceof Error ? e.message : "Capture failed").slice(
+              0,
+              200,
+            ),
+          });
+        } finally {
+          queued--;
+        }
+      });
+    };
+    window.addEventListener("message", onMessage);
+    return () => {
+      alive = false;
+      clearInterval(pairing);
+      window.removeEventListener("message", onMessage);
+      connection.current?.close();
+      store.current?.close();
+      release?.();
+    };
+  }, []);
+  const c = connection.current,
+    page = book?.pages.find((p) => p.id === active);
+  const saveInk = async (id: string, strokes: Page["strokes"]) => {
+    if (!store.current) throw Error("Storage unavailable");
+    await store.current.saveInk(id, strokes);
+    setBook({ ...store.current.notebook });
+  };
+  async function download() {
+    if (writingRef.current || exporting) return;
+    setExporting(true);
+    setExportStatus("Saving notes before PDF export…");
+    try {
+      await flushInk.current?.();
+      await store.current?.settled();
+      const n = store.current?.notebook;
+      if (!n)
+        throw Error("Notebook storage is not ready. Wait for Saved and retry.");
+      const result = await exportPDF(n, ({ completed, total }) => {
+        setExportStatus(
+          completed === total
+            ? `Finishing PDF · ${total} slides…`
+            : `Generating PDF · slide ${completed + 1} of ${total}…`,
+        );
+      });
+      const url = URL.createObjectURL(
+        new Blob([new Uint8Array(result.bytes)], { type: "application/pdf" }),
+      );
+      if (pdfURL.current) URL.revokeObjectURL(pdfURL.current);
+      pdfURL.current = url;
+      setPDFReady({ url, pages: n.pages.length, revision: n.modifiedAt });
+      // Keep a real download link available for a fresh Android user gesture.
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "PickNote-Lecture-Notes.pdf";
+      anchor.hidden = true;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setExportStatus(
+        `PDF ready · ${n.pages.length} slides. Download requested; if nothing appears, tap Download PDF.`,
+      );
+      setMeasurements((old) => ({
+        ...old,
+        pdfGenerationMs: result.generationMs,
+        pdfBytes: result.bytes.length,
+      }));
+    } catch (e) {
+      setExportStatus(
+        `Export failed: ${e instanceof Error ? e.message : String(e)} Finish the stroke, check Saved status, and tap Export PDF to retry.`,
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+  const pageIndex = book?.pages.findIndex((p) => p.id === active) ?? -1,
+    pageTotal = book?.pages.length ?? 0;
+  const action = (fn: () => void) => {
+    try {
+      fn();
+    } catch (e) {
+      log(String(e));
+    }
+  };
+  return (
+    <main className={tablet ? "tablet-view" : undefined}>
+      <h1>PickNote · combined feasibility · {tablet ? "Tablet" : "Host"}</h1>
+      <p>
+        Signaling:{" "}
+        <strong data-testid="signal-state">
+          {c?.online ? "online" : "offline"}
+        </strong>{" "}
+        · Peer:{" "}
+        <strong data-testid="peer-state">{c?.peer.state ?? "idle"}</strong>
+      </p>
+      <p role="status" data-testid="status">
+        {status}
+      </p>
+      {!tablet ? (
+        <section>
+          <button
+            disabled={!c?.online || !!c.session}
+            onClick={() => action(() => c?.create())}
+          >
+            Create session
+          </button>
+          {qr && (
+            <img alt="Pairing QR code" width="220" height="220" src={qr} />
+          )}
+          {link && (
+            <a data-testid="pairing-link" href={link}>
+              Open tablet pairing link
+            </a>
+          )}
+          {c?.pending && (
+            <p>
+              Tablet requests access.{" "}
+              <button onClick={() => action(() => c.approve())}>Approve</button>
+              <button onClick={() => action(() => c.reject())}>Reject</button>
+            </p>
+          )}
+          <p>
+            Keep exactly one host tab open at https://localhost:5190/. Use the
+            combined extension's Pick frame button on YouTube.
+          </p>
+          <button
+            disabled={!lastFailed.current || !c?.ready}
+            onClick={() => void retry.current()}
+          >
+            Retry failed capture
+          </button>
+        </section>
+      ) : (
+        <section className="notebook" aria-label="Tablet notebook">
+          <div className="notebook-toolbar" aria-label="Notebook toolbar">
+            <nav aria-label="Notebook page navigation">
+              <button
+                disabled={writing || pageIndex <= 0}
+                onClick={() => select(book!.pages[pageIndex - 1].id)}
+              >
+                Previous page
+              </button>
+              <strong data-testid="page-count" aria-live="polite">
+                Page {pageIndex + 1} of {pageTotal}
+              </strong>
+              <button
+                disabled={
+                  writing || pageIndex < 0 || pageIndex >= pageTotal - 1
+                }
+                onClick={() => select(book!.pages[pageIndex + 1].id)}
+              >
+                Next page
+              </button>
+              <button
+                disabled={writing || !pageTotal || pageIndex === pageTotal - 1}
+                onClick={() => select(book!.pages.at(-1)!.id)}
+              >
+                Latest slide
+              </button>
+              <button
+                className="export-pdf"
+                disabled={!pageTotal || writing || exporting}
+                aria-busy={exporting}
+                onClick={() => void download()}
+              >
+                Export PDF
+              </button>
+            </nav>
+            <p
+              className="new-slide-notice"
+              role="status"
+              data-testid="new-slide-notice"
+            >
+              {newSlides
+                ? `${newSlides} new slide${newSlides === 1 ? "" : "s"} saved. Your current page is unchanged; use Next page or Latest slide.`
+                : pageTotal
+                  ? "All slides saved locally. Use Previous and Next to review your notes."
+                  : "Waiting for the first slide. Pair below, then Pick frame on the laptop."}
+            </p>
+            <div
+              className="export-feedback"
+              role="status"
+              data-testid="export-status"
+            >
+              <span>
+                {!exporting &&
+                !exportStatus.startsWith("Export failed:") &&
+                pdfReady &&
+                pdfReady.revision !== book?.modifiedAt
+                  ? "Notebook changed since the last PDF. Export PDF again to include the latest slides and notes."
+                  : exportStatus}
+              </span>
+              {pdfReady && (
+                <a href={pdfReady.url} download="PickNote-Lecture-Notes.pdf">
+                  Download PDF
+                </a>
+              )}
+            </div>
+            <div ref={setToolbar} />
+          </div>
+          {page ? (
+            <InkSurface
+              key={page.id}
+              page={page}
+              toolbar={toolbar}
+              flushRef={flushInk}
+              onSave={saveInk}
+              onRendered={(id) => displayWaiters.current.get(id)?.()}
+              onBusy={(v) => {
+                writingRef.current = v;
+                setWriting(v);
+              }}
+            />
+          ) : (
+            <div className="empty-notebook">
+              Your captured slides will appear here.
+            </div>
+          )}
+        </section>
+      )}
+      <details
+        className="connection-details"
+        open={!tablet || !c?.session ? true : undefined}
+      >
+        <summary>Connection and diagnostics</summary>
+        {tablet && (
+          <button
+            disabled={!c?.online || !!c.session}
+            onClick={() => action(() => c?.requestJoin())}
+          >
+            Request to join
+          </button>
+        )}
+        {tablet && page && (
+          <p data-testid="page-metadata">{JSON.stringify(page.metadata)}</p>
+        )}
+        <nav>
+          <button onClick={() => action(() => c?.signal.connect())}>
+            Reconnect signaling
+          </button>
+          <button
+            disabled={!c?.session || !c.online}
+            onClick={() => void c?.peer.restart().catch((e) => log(String(e)))}
+          >
+            Reconnect peer
+          </button>
+          <button
+            disabled={!c?.session || !c.online}
+            onClick={() => action(() => c?.terminate())}
+          >
+            End session
+          </button>
+          <button disabled={!c?.ready} onClick={() => c?.peer.channel?.close()}>
+            Interrupt connection
+          </button>
+        </nav>
+        <details open>
+          <summary>Measurements and diagnostics</summary>
+          <pre data-testid="metrics">
+            {JSON.stringify(measurements, null, 2)}
+          </pre>
+          <pre data-testid="logs">{logs.join("\n")}</pre>
+        </details>
+        <p>
+          Local notebook: max 40 pages / 64 MiB image bytes; 2,000 strokes per
+          page / 1,000,000 notebook points. Use one tablet editing tab. Wait for
+          Saved before refreshing. No cloud backup. Pending strokes are not
+          saved until lifted.
+        </p>
+      </details>
+    </main>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

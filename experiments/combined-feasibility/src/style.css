@@ -1,0 +1,214 @@
+:root {
+  font: 16px system-ui;
+  color: #183047;
+  background: #f5f7fa;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 1200px;
+  margin: auto;
+  padding: 16px;
+}
+button,
+input {
+  font: inherit;
+}
+button {
+  margin: 4px;
+  padding: 8px;
+  border: 1px solid #8da8c2;
+  border-radius: 4px;
+  background: white;
+  color: #183047;
+}
+button[aria-pressed="true"] {
+  background: #163d78;
+  color: white;
+}
+button:disabled {
+  opacity: 0.5;
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+label {
+  margin: 4px;
+}
+.surface {
+  position: relative;
+  height: 75vh;
+  min-height: 450px;
+  max-height: 1500px;
+  overflow: hidden;
+  touch-action: none;
+  background: #cbd3dc;
+}
+.surface canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+section > img {
+  display: block;
+}
+a {
+  overflow-wrap: anywhere;
+}
+[data-testid="page-metadata"] {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Keep the notebook controls in normal layout above a bounded canvas viewport. */
+.tablet-view {
+  box-sizing: border-box;
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.tablet-view > h1 {
+  flex: none;
+  font-size: 20px;
+  line-height: 1.25;
+  margin: 0 0 4px;
+}
+.tablet-view > p {
+  flex: none;
+  margin: 2px 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+.tablet-view > [data-testid="status"] {
+  height: 40px;
+  overflow: auto;
+}
+.notebook {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.notebook-toolbar {
+  flex: none;
+  background: #f5f7fa;
+  border-bottom: 1px solid #8da8c2;
+}
+.tablet-view button,
+.tablet-view .export-feedback a {
+  box-sizing: border-box;
+  min-height: 44px;
+  margin: 2px;
+}
+.notebook-toolbar nav {
+  gap: 2px;
+}
+[data-testid="page-count"] {
+  display: inline-block;
+  min-width: 112px;
+  text-align: center;
+}
+.export-pdf {
+  background: #163d78;
+  color: white;
+  font-weight: 600;
+}
+.new-slide-notice {
+  height: 40px;
+  line-height: 20px;
+  overflow: auto;
+  margin: 0;
+  font-size: 14px;
+}
+.export-feedback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  font-size: 14px;
+  line-height: 20px;
+}
+.export-feedback > span {
+  flex: 1;
+  min-width: 0;
+  max-height: 44px;
+  overflow: auto;
+}
+.export-feedback a {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #8da8c2;
+  border-radius: 4px;
+  padding: 6px 10px;
+  color: #163d78;
+  background: white;
+}
+.ink-controls label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 4px;
+  margin: 2px;
+}
+.ink-controls input[type="range"] {
+  width: 110px;
+  min-height: 44px;
+}
+.ink-controls input[type="color"] {
+  width: 44px;
+  height: 44px;
+}
+.ink-controls [data-testid="ink-status"] {
+  margin: 0;
+  min-height: 24px;
+  line-height: 24px;
+  font-size: 14px;
+}
+.ink-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tablet-view .surface {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+}
+.tablet-view .surface canvas {
+  position: absolute;
+  inset: 0;
+}
+.empty-notebook {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  background: #e5eaf0;
+}
+.tablet-view .connection-details {
+  flex: none;
+  max-height: 25vh;
+  max-height: 25dvh;
+  overflow: auto;
+  margin-top: 4px;
+}
+.connection-details > summary {
+  cursor: pointer;
+  min-height: 32px;
+  line-height: 32px;
+}
