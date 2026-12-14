@@ -1,0 +1,10 @@
+{
+  "name": "@picknote/handwriting",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./storage": "./src/storage.ts"
+  }
+}
