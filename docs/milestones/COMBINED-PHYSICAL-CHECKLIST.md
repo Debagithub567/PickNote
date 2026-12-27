@@ -1,5 +1,7 @@
 # Combined MacBook / Samsung physical checklist
 
+**Update 2026-12-27:** the user reports all 11 combined physical retests passed on MacBook Brave/Samsung, including multi-slide navigation, annotation recovery and PDF download. Extended reliability cases below remain unperformed. New widget/ink refinements use extension **0.1.1** and require an extension reload; follow [the current focused checklist](COMBINED-REFINEMENTS.md). The December 14 procedure below is historical; its earlier no-reload guidance applied only to the older UI/PDF patch.
+
 Date: 2026-12-14. **BASIC PHYSICAL FLOW USER-CONFIRMED; UI/PDF PATCH NOT PHYSICALLY RETESTED.** The user confirms combined pairing, actual YouTube capture, automatic first-slide appearance and S Pen ink over image/blank area. Multiple-page navigation and Android PDF export remain pending corrected-build retest; the detailed matrix below is not a blanket pass. This checklist is the final feasibility gate before any S3 authorization.
 
 ## Corrected-build retest

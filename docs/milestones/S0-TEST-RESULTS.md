@@ -1,5 +1,13 @@
 # S0 feasibility test results
 
+## Combined refinement handoff — 2026-12-27
+
+The user reports all 11 basic combined physical retests passed; previously deferred extended S0 hardware checks remain unverified. Widget/layered-ink refinements are ready for a separate physical retest. The remaining isolated-profiler WSS issue was fixed solely in the benchmark harness, with no S0/shared connectivity runtime or protocol changes. Preserved refinement validation: 63/63 unit tests, typecheck/root build, combined 17/17 in Chromium and Brave, and shared S2 12/12 in both. Final focused widget/error checks pass 2/2 per browser. These existing full-suite results were not rerun during this handoff; the new corrected benchmark and focused browser checks add no physical compatibility claim. See [refinements and limitations](COMBINED-REFINEMENTS.md).
+
+## Combined pairing-visibility preservation check — 2026-12-27
+
+The combined prototype now exposes tablet join and laptop approval above notebook/QR content, explains online-but-idle pairing, validates join credentials and retains bounded startup/signaling diagnostics. No S0 runtime, shared signaling/transfer protocol, notebook schema or existing physical acceptance result changed. `pnpm test`: **60/60 PASS**; `pnpm typecheck` and root `pnpm build`: **PASS**; relevant combined Chromium browser suite: **15/15 PASS**, **31.5 s**, including approval-to-WebRTC-to-automatic-transfer and existing ink/persistence/PDF regressions. Independent S0/S1/S2 browser suites were not repeated for this combined-only patch. Samsung physical validation remains pending; no new hardware compatibility claim is made. See [combined results](COMBINED-TEST-RESULTS.md).
+
 Date: **2026-12-13**. Overall S0 status: **CLOSED FOR PROGRESSION by explicit user approval; outstanding acceptance deferred**. This is not a complete physical-matrix PASS.
 
 The user reports successful physical MacBook → Samsung tablet/S Pen testing: trusted LAN HTTPS, QR pairing, signaling online, peer connected, and successful image transfer. OS/browser versions, payload digest, physical latency and throughput were not supplied. S1 is explicitly authorized. iPad, hotspot, Wi-Fi interruption, suspension, repeated/large transfers and other unperformed acceptance checks remain deferred.

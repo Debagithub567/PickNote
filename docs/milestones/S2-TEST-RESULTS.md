@@ -1,5 +1,9 @@
 # S2 capture feasibility test results
 
+## Shared floating-widget preservation — 2026-12-27
+
+The shared content UI now has a draggable/collapsible widget with explicit-only history/preview and compact capture/delivery feedback. Standalone S2 is version **0.0.3**; the integrated physical-test target is **combined 0.1.1**. The preceding shared S2 fixture suites pass **12/12 Chromium** (17.5 s) and **12/12 Brave** (18.9 s), including direct pixel comparison and hidden-widget screenshot fallback. Final combined widget/error regressions pass **2/2** per browser. Full shared S2 suites were preserved rather than repeated in the final profiling handoff. Existing detailed S2 permission/reliability gaps are not closed by the user's 11 basic combined physical passes. See [current refinement report and reload instructions](COMBINED-REFINEMENTS.md).
+
 Progression update (2026-12-14): the user explicitly authorized the combined feasibility experiment after core S2 physical success. This does not close the original ERR investigation, permission-mode retests or detailed S2 acceptance. Independent S2 remains preserved; [combined automated evidence](COMBINED-TEST-RESULTS.md) is separate.
 
 Date: **2026-12-13**. Status: **BASIC BRAVE/macOS YOUTUBE CAPTURE USER-CONFIRMED; permission patch requires manual retest**. S1 progression is user-approved. No actual Chrome/YouTube or real toolbar-authorized fallback pass is claimed. S3 and the combined experiment are not implemented.
