@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   History,
-  drawStroke,
   limits,
   pressure,
   smooth,
@@ -12,6 +11,7 @@ import {
   type Stroke,
   type View,
 } from "@picknote/handwriting";
+import { InkRenderer, InkTimings } from "@picknote/handwriting/renderer";
 import { geometry, type Page } from "@picknote/notebook";
 export function InkSurface({
   page,
@@ -29,7 +29,11 @@ export function InkSurface({
   onBusy: (busy: boolean) => void;
 }) {
   const surface = useRef<HTMLDivElement>(null),
-    canvas = useRef<HTMLCanvasElement>(null);
+    canvas = useRef<HTMLCanvasElement>(null),
+    committed = useRef<HTMLCanvasElement>(null),
+    activeInk = useRef<HTMLCanvasElement>(null),
+    timingOutput = useRef<HTMLPreElement>(null);
+  const [timings] = useState(() => new InkTimings());
   const [tool, setTool] = useState("pen"),
     [color, setColor] = useState("#163d78"),
     [width, setWidth] = useState(4),
@@ -47,12 +51,17 @@ export function InkSurface({
   useEffect(() => {
     const el = surface.current!,
       cv = canvas.current!,
-      ctx = cv.getContext("2d")!,
       history = new History();
     history.strokes = structuredClone(page.strokes);
     const g = geometry(page.metadata),
       url = URL.createObjectURL(page.image),
-      image = new Image();
+      image = new Image(),
+      painter = new InkRenderer(
+        [cv, committed.current!, activeInk.current!],
+        image,
+        g,
+        timings,
+      );
     image.src = url;
     let firstPaint = true,
       alive = true,
@@ -62,17 +71,23 @@ export function InkSurface({
       last: Point | undefined,
       lastPen = -Infinity,
       view: View = { x: 15, y: 15, scale: 0.65 },
-      raf = 0;
+      raf = 0,
+      pendingInput: number | undefined,
+      previousFrame: number | undefined;
+    function requestPaint(input = false) {
+      dirty = true;
+      if (input) pendingInput = performance.now();
+      if (!raf) raf = requestAnimationFrame(frame);
+    }
     const touches = new Map<number, { x: number; y: number }>();
     image.onload = () => {
-      dirty = true;
+      painter.invalidate(true);
+      requestPaint();
     };
     const observer = new ResizeObserver(() => {
-      const r = el.getBoundingClientRect(),
-        dpr = Math.min(devicePixelRatio || 1, 2);
-      cv.width = Math.min(r.width, 2560) * dpr;
-      cv.height = Math.min(r.height, 1600) * dpr;
-      dirty = true;
+      const r = el.getBoundingClientRect();
+      painter.resize(r.width, r.height, devicePixelRatio || 1);
+      requestPaint();
     });
     observer.observe(el);
     let revision = 0,
@@ -82,9 +97,16 @@ export function InkSurface({
       pendingSave: Promise<void> | undefined,
       saveTimer: ReturnType<typeof setTimeout> | undefined;
     async function flush() {
-      if (saving || savedRevision === revision || saveError) return;
+      if (
+        saving ||
+        savedRevision === revision ||
+        saveError ||
+        pen !== undefined
+      )
+        return;
       saving = true;
-      const target = revision;
+      const target = revision,
+        began = performance.now();
       if (alive) setStatus("Saving…");
       try {
         pendingSave = save.current(page.id, history.strokes);
@@ -98,11 +120,13 @@ export function InkSurface({
         saveError = true;
         if (alive) setStatus("Save failed: " + String(e));
       } finally {
+        timings.add("saveCompletionMs", performance.now() - began);
         saving = false;
         if (!saveError && savedRevision !== revision) void flush();
       }
     }
     const flushForExport = async (): Promise<void> => {
+      if (pen !== undefined) throw Error("Finish the stroke before exporting");
       clearTimeout(saveTimer);
       // A fresh Export click may retry a failed background save after storage is fixed.
       await pendingSave?.catch(() => {});
@@ -115,8 +139,9 @@ export function InkSurface({
       if (savedRevision !== revision) await flushForExport();
     };
     flushRef.current = flushForExport;
-    function changed() {
-      dirty = true;
+    function changed(replay = true) {
+      if (replay) painter.invalidate();
+      requestPaint();
       revision++;
       saveError = false;
       if (alive) setStatus("Unsaved changes");
@@ -127,19 +152,24 @@ export function InkSurface({
       if (current && !cancel) {
         try {
           history.add(current);
-          changed();
+          painter.commit(view, history.strokes, current);
+          changed(false);
         } catch (e) {
           setStatus(String(e));
         }
       }
+      if (cancel) painter.cancel();
       history.endGroup();
       current = undefined;
       pen = undefined;
       last = undefined;
       lastPen = performance.now();
-      dirty = true;
+      requestPaint();
       busy.current(false);
-      void flush();
+      if (savedRevision !== revision) {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => void flush(), 180);
+      }
     }
     function edit(fn: () => void) {
       if (pen !== undefined) return;
@@ -152,16 +182,16 @@ export function InkSurface({
       reset: () => {
         if (pen === undefined) {
           view = { x: 15, y: 15, scale: 0.65 };
-          dirty = true;
+          painter.invalidate(true);
+          requestPaint();
         }
       },
     };
-    const local = (e: PointerEvent) => {
-      const r = el.getBoundingClientRect();
+    const local = (e: PointerEvent, r = el.getBoundingClientRect()) => {
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     };
-    function sample(e: PointerEvent, final = false) {
-      const p = local(e),
+    function sample(e: PointerEvent, final = false, rect?: DOMRect) {
+      const p = local(e, rect),
         w = toWorld(p.x, p.y, view);
       w.p = pressure(e.pressure, e.pointerType);
       if (final && current?.points.length) w.p = current.points.at(-1)!.p;
@@ -182,7 +212,7 @@ export function InkSurface({
         last = w;
         changed();
       }
-      dirty = true;
+      requestPaint(true);
     }
     function down(e: PointerEvent) {
       if (e.pointerType === "touch") {
@@ -251,13 +281,18 @@ export function InkSurface({
           view.x += p.x - old.x;
           view.y += p.y - old.y;
         }
-        dirty = true;
+        painter.invalidate(true);
+        requestPaint();
         return;
       }
       if (e.pointerId !== pen) return;
       e.preventDefault();
-      const coalesced = e.getCoalescedEvents?.() ?? [];
-      for (const p of coalesced.length ? coalesced : [e]) sample(p);
+      const began = performance.now(),
+        rect = el.getBoundingClientRect(),
+        coalesced = e.getCoalescedEvents?.() ?? [];
+      for (const p of coalesced.length ? coalesced : [e])
+        sample(p, false, rect);
+      timings.add("pointerBatchMs", performance.now() - began);
     }
     function up(e: PointerEvent) {
       touches.delete(e.pointerId);
@@ -280,50 +315,42 @@ export function InkSurface({
         e.clientY - r.top,
         Math.exp(-e.deltaY * 0.002),
       );
-      dirty = true;
+      painter.invalidate(true);
+      requestPaint();
     }
     function blur() {
       touches.clear();
       if (pen !== undefined) end(true);
     }
-    function frame() {
-      if (dirty) {
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, cv.width, cv.height);
-        const dpr = Math.min(devicePixelRatio || 1, 2);
-        ctx.setTransform(
-          dpr * view.scale,
-          0,
-          0,
-          dpr * view.scale,
-          dpr * view.x,
-          dpr * view.y,
-        );
-        ctx.fillStyle = "white";
-        ctx.fillRect(0, 0, g.width, g.height);
-        if (image.complete && image.naturalWidth) {
-          ctx.drawImage(image, 0, 0, g.width, g.imageHeight);
-          if (firstPaint) {
-            firstPaint = false;
-            requestAnimationFrame(() => {
-              if (alive) rendered.current(page.id);
-            });
-          }
-        }
-        ctx.strokeStyle = "#e1e6ed";
-        ctx.lineWidth = 1;
-        for (let y = g.imageHeight + 50; y < g.height; y += 40) {
-          ctx.beginPath();
-          ctx.moveTo(30, y);
-          ctx.lineTo(970, y);
-          ctx.stroke();
-        }
-        for (const s of history.strokes) drawStroke(ctx, s);
-        if (current) drawStroke(ctx, current);
-        dirty = false;
+    function frame(timestamp: number) {
+      raf = 0;
+      if (!alive || !dirty) return;
+      const began = performance.now();
+      painter.paint(view, history.strokes, current);
+      dirty = false;
+      const ended = performance.now();
+      timings.add("frameProcessingMs", ended - began);
+      if (pendingInput !== undefined)
+        timings.add("eventToCanvasSubmissionMs", ended - pendingInput);
+      pendingInput = undefined;
+      if (pen !== undefined && previousFrame !== undefined)
+        timings.add("activeFrameIntervalMs", timestamp - previousFrame);
+      previousFrame = pen !== undefined ? timestamp : undefined;
+      if (image.complete && image.naturalWidth && firstPaint) {
+        firstPaint = false;
+        requestAnimationFrame(() => {
+          if (alive) rendered.current(page.id);
+        });
       }
-      raf = requestAnimationFrame(frame);
     }
+    const timingTimer = setInterval(() => {
+      if (timings.enabled && timingOutput.current)
+        timingOutput.current.textContent = JSON.stringify(
+          timings.snapshot(),
+          null,
+          2,
+        );
+    }, 1000);
     el.addEventListener("pointerdown", down);
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
@@ -331,7 +358,7 @@ export function InkSurface({
     el.addEventListener("lostpointercapture", cancel);
     el.addEventListener("wheel", wheel, { passive: false });
     window.addEventListener("blur", blur);
-    raf = requestAnimationFrame(frame);
+    requestPaint();
     return () => {
       alive = false;
       if (flushRef.current === flushForExport) flushRef.current = undefined;
@@ -339,6 +366,7 @@ export function InkSurface({
       void flush();
       busy.current(false);
       cancelAnimationFrame(raf);
+      clearInterval(timingTimer);
       observer.disconnect();
       URL.revokeObjectURL(url);
       el.removeEventListener("pointerdown", down);
@@ -397,6 +425,18 @@ export function InkSurface({
       <p data-testid="ink-status" aria-live="polite">
         {status}
       </p>
+      <details
+        className="ink-timings"
+        onToggle={(e) => {
+          timings.enabled = e.currentTarget.open;
+        }}
+      >
+        <summary>Ink timings · software only</summary>
+        <pre ref={timingOutput} data-testid="ink-timings">
+          Open while writing to sample the latest 240 frames. Canvas submission
+          is not physical pen-to-display latency.
+        </pre>
+      </details>
     </div>
   );
   return (
@@ -408,7 +448,9 @@ export function InkSurface({
         data-testid="surface"
         aria-label="Lecture image and blank note area"
       >
-        <canvas ref={canvas} />
+        <canvas ref={canvas} aria-hidden="true" />
+        <canvas ref={committed} aria-hidden="true" />
+        <canvas ref={activeInk} aria-hidden="true" />
       </div>
     </section>
   );

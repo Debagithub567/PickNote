@@ -222,3 +222,14 @@ a {
   min-height: 32px;
   line-height: 32px;
 }
+.ink-timings summary {
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 24px;
+}
+.ink-timings pre {
+  max-height: 96px;
+  overflow: auto;
+  margin: 0;
+  font-size: 11px;
+}
