@@ -1,4 +1,5 @@
 import { api } from "./browser";
+import { floatingWidget } from "./widget";
 import {
   available,
   detectVideo,
@@ -40,13 +41,15 @@ async function initialize() {
   Object.assign(host.style, {
     position: "fixed",
     zIndex: "2147483647",
-    width: "auto",
+    width: "max-content",
+    overflow: "auto",
     pointerEvents: "auto",
   });
   const shadow = host.attachShadow({ mode: "open" });
   shadow.innerHTML = `<style>
-:host{font:14px system-ui;color:#183047;line-height:1.4}*{box-sizing:border-box}button,a{font:inherit;cursor:pointer;border:1px solid #8da8c2;background:#fff;color:#183047;border-radius:5px;padding:7px 10px;text-decoration:none}button:disabled{opacity:.6;cursor:wait}button.pick{background:#163d78;color:white;font-weight:bold}nav{display:flex;gap:6px}.panel{background:#f6f9fc;border:1px solid #8da8c2;border-radius:6px;padding:10px;width:min(420px,90vw);max-height:55vh;overflow:auto;margin-top:6px;box-shadow:0 4px 20px #0005}.panel[hidden]{display:none}img{max-width:100%;height:auto;background:#ddd}pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}p{margin:6px 0}ul{padding-left:0;list-style:none}li{margin:5px 0}a{display:inline-block;margin:4px 4px 0 0}summary{cursor:pointer}
-</style><nav><button class="pick">Pick frame</button><button class="toggle">History (0)</button></nav><section class="panel" hidden><strong>PickNote S2 · local capture experiment</strong><p role="status">Ready. Pick extracts video pixels. Toolbar icon captures a visible crop.</p><p class="limits">Temporary history: at most 20 images / 64 MiB encoded. Refresh clears it. No transfer or notebook integration.</p><div class="preview"></div><button class="clear">Clear history</button><ul></ul></section>`;
+:host{font:13px system-ui;color:#183047;line-height:1.4}*{box-sizing:border-box}[hidden]{display:none!important}button,a{font:inherit;cursor:pointer;border:1px solid #8da8c2;background:#fff;color:#183047;border-radius:5px;padding:6px 9px;text-decoration:none}button:disabled{opacity:.6;cursor:wait}.head,.controls{display:flex;gap:4px;align-items:center}.head{background:#f6f9fc;border-radius:6px}.handle{touch-action:none;cursor:grab;user-select:none;padding:6px}.handle:active{cursor:grabbing}.brand,button.pick{background:#163d78;color:white;font-weight:bold}.controls{margin-top:4px}.feedback{display:block;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;background:#f6f9fc;border-radius:4px}.feedback:empty{display:none}.panel{background:#f6f9fc;border:1px solid #8da8c2;border-radius:6px;padding:8px;width:360px;max-width:100%;max-height:40vh;overflow:auto;margin-top:4px;box-shadow:0 4px 20px #0005}img{max-width:100%;height:auto;background:#ddd}pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}p{margin:6px 0}ul{padding-left:0;list-style:none}li{margin:5px 0}a{display:inline-block;margin:4px 4px 0 0}
+</style><div class="head"><button class="handle" aria-label="Move PickNote widget" title="Drag to move; arrow keys also move">⠿</button><button class="brand" aria-expanded="false" aria-controls="picknote-controls">PickNote</button></div><span class="feedback" role="status" aria-live="polite"></span><nav id="picknote-controls" class="controls" hidden><button class="pick">Pick frame</button><button class="toggle">History (0)</button></nav><section class="panel" hidden><strong>PickNote · capture history</strong><p class="limits">Temporary history: at most 20 images / 64 MiB encoded. Refresh clears captures; widget position is remembered.</p><div class="preview"></div><button class="clear">Clear history</button><ul></ul></section>`;
+  const widget = floatingWidget(host, shadow);
   const pick = shadow.querySelector<HTMLButtonElement>(".pick")!,
     toggle = shadow.querySelector<HTMLButtonElement>(".toggle")!,
     panel = shadow.querySelector<HTMLElement>(".panel")!,
@@ -73,7 +76,7 @@ async function initialize() {
   let pending: Pending | undefined;
   function report(message: string) {
     status.textContent = message;
-    panel.hidden = false;
+    status.title = message;
   }
   function label() {
     toggle.textContent = `History (${history.entries.length})`;
@@ -131,7 +134,8 @@ async function initialize() {
   }
   function store(c: Capture) {
     selected = history.add(c).url;
-    render();
+    if (!panel.hidden) render();
+    else label();
     report(
       `Captured ${c.metadata.width} × ${c.metadata.height} · ${c.blob.size} bytes · ${c.metadata.processingMs.toFixed(1)} ms · ${c.metadata.method}`,
     );
@@ -152,7 +156,7 @@ async function initialize() {
         (error) => {
           if (selected === selectedCapture && !stopped)
             report(
-              `Captured locally; tablet delivery not confirmed: ${error instanceof Error ? error.message : "check host and retry"}`,
+              `Tablet delivery not confirmed: ${error instanceof Error ? error.message : "check host and retry"}`,
             );
         },
       );
@@ -183,6 +187,7 @@ async function initialize() {
   pick.onclick = () => void capture();
   toggle.onclick = () => {
     panel.hidden = !panel.hidden;
+    if (!panel.hidden) render();
   };
   shadow.querySelector<HTMLButtonElement>(".clear")!.onclick = () => {
     history.clear();
@@ -218,9 +223,7 @@ async function initialize() {
     if (!allowed || !v) return;
     const parent = document.fullscreenElement ?? document.documentElement;
     if (host.parentElement !== parent) parent.append(host);
-    const r = v.getBoundingClientRect();
-    host.style.left = `${Math.max(4, Math.min(innerWidth - 160, r.left + 12))}px`;
-    host.style.top = `${Math.max(4, r.top + 12)}px`;
+    widget.sync(v);
   }
   function encrypted(e: Event) {
     if (e.target instanceof HTMLVideoElement) encryptedVideos.add(e.target);
@@ -432,6 +435,7 @@ async function initialize() {
   function dispose() {
     stopped = true;
     clearInterval(poll);
+    widget.dispose();
     finish();
     history.clear();
     try {
