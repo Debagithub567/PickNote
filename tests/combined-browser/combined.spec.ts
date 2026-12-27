@@ -48,6 +48,7 @@ async function open(context: BrowserContext) {
   await lecture.waitForFunction(
     () => document.querySelector("video")!.readyState >= 2,
   );
+  await lecture.locator("[data-picknote-s2] .brand").click();
   await expect(lecture.locator("[data-picknote-s2] .pick")).toBeVisible();
   return { host, lecture };
 }
@@ -60,14 +61,122 @@ async function pair(context: BrowserContext, host: Page) {
   const tablet = await context.newPage();
   await tablet.goto((await link.getAttribute("href"))!);
   await expect(tablet.getByTestId("signal-state")).toHaveText("online");
+  await expect(tablet.getByTestId("pairing-status")).toContainText(
+    "Request to join",
+  );
+  await expect(
+    tablet.getByRole("button", { name: "Request to join", exact: true }),
+  ).toBeInViewport();
   await tablet
     .getByRole("button", { name: "Request to join", exact: true })
     .click();
+  await expect(host.getByTestId("pairing-status")).toContainText("Tap Approve");
+  await expect(
+    host.getByRole("button", { name: "Approve", exact: true }),
+  ).toBeInViewport();
   await host.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(host.getByTestId("peer-state")).toHaveText("connected");
   await expect(tablet.getByTestId("peer-state")).toHaveText("connected");
   return tablet;
 }
+test("visible pairing guides idle peers through rejection, approval and automatic slide delivery", async ({
+  context,
+}) => {
+  const { host, lecture } = await open(context);
+  await host.setViewportSize({ width: 1280, height: 800 });
+  await expect(host.getByTestId("pairing-status")).toContainText(
+    "Create a session",
+  );
+  await host
+    .getByRole("button", { name: "Create session", exact: true })
+    .click();
+  await expect(host.getByTestId("pairing-link")).toBeVisible();
+  const link = (await host.getByTestId("pairing-link").getAttribute("href"))!;
+  const credentials = new URLSearchParams(new URL(link).hash.slice(1));
+  expect(/^[a-f0-9-]{36}$/.test(credentials.get("session") ?? "")).toBe(true);
+  expect(/^[a-f0-9]{64}$/.test(credentials.get("token") ?? "")).toBe(true);
+  const tablet = await context.newPage();
+  await tablet.setViewportSize({ width: 600, height: 960 });
+  await tablet.goto(link);
+  await expect(tablet.getByTestId("signal-state")).toHaveText("online");
+  await expect(tablet.getByTestId("peer-state")).toHaveText("idle");
+  await tablet.getByText("Connection and diagnostics", { exact: true }).click();
+  const join = tablet.getByRole("button", {
+    name: "Request to join",
+    exact: true,
+  });
+  await expect(join).toBeInViewport();
+  await join.click();
+  await expect(tablet.getByTestId("pairing-status")).toContainText(
+    "Waiting for approval on the laptop",
+  );
+  await expect(join).toBeDisabled();
+  await expect(
+    host.getByRole("button", { name: "Approve", exact: true }),
+  ).toBeInViewport();
+  await host.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(tablet.getByTestId("pairing-status")).toContainText(
+    "rejected or timed out",
+  );
+  await join.click();
+  await host.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(host.getByTestId("peer-state")).toHaveText("connected");
+  await expect(tablet.getByTestId("peer-state")).toHaveText("connected");
+  await pick(lecture, 1);
+  await expect(
+    lecture.locator("[data-picknote-s2] [role=status]"),
+  ).toContainText("Saved on tablet");
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await pick(lecture, 2);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 2");
+  await tablet
+    .getByRole("button", { name: "Latest slide", exact: true })
+    .click();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 2 of 2");
+});
+
+test("incomplete and unavailable pairing credentials give actionable feedback without peer negotiation", async ({
+  context,
+}) => {
+  const host = await context.newPage();
+  await host.goto("/");
+  await expect(host.getByTestId("signal-state")).toHaveText("online");
+  await host
+    .getByRole("button", { name: "Create session", exact: true })
+    .click();
+  await expect(host.getByTestId("pairing-link")).toBeVisible();
+  const link = new URL(
+    (await host.getByTestId("pairing-link").getAttribute("href"))!,
+  );
+  const tablet = await context.newPage();
+  await tablet.goto(link.origin + "/#token=incomplete");
+  await expect(tablet.getByTestId("signal-state")).toHaveText("online");
+  await expect(tablet.getByTestId("pairing-status")).toContainText(
+    "incomplete or invalid",
+  );
+  await expect(
+    tablet.getByRole("button", { name: "Request to join", exact: true }),
+  ).toBeDisabled();
+  const credentials = new URLSearchParams(link.hash.slice(1));
+  credentials.set("token", "0".repeat(64));
+  link.hash = credentials.toString();
+  await tablet.goto(link.href);
+  // A hash-only navigation keeps the existing document; initialize the new link.
+  await tablet.reload();
+  await tablet
+    .getByRole("button", { name: "Request to join", exact: true })
+    .click();
+  await expect(tablet.getByTestId("pairing-status")).toContainText(
+    "expired or unavailable",
+  );
+  await expect(tablet.getByTestId("peer-state")).toHaveText("idle");
+  await expect(
+    host.getByRole("button", { name: "Approve", exact: true }),
+  ).toHaveCount(0);
+  const logs = await tablet.getByTestId("logs").textContent();
+  expect(logs?.includes(credentials.get("session")!)).toBe(false);
+  expect(logs?.includes(credentials.get("token")!)).toBe(false);
+});
 async function pick(lecture: Page, time = 1) {
   await lecture.evaluate(async (time) => {
     const v = document.querySelector("video")!;
@@ -884,4 +993,165 @@ test("export refuses unsaved ink on storage failure and retries it after storage
   const { renderer, result } = await renderedPDF(context, await readFile(path));
   expect(result[0].vectorPaints).toBeGreaterThan(0);
   await renderer.close();
+});
+
+test("floating widget drags collapsed/expanded, persists, clamps in player modes and transfers without opening preview", async ({
+  context,
+}) => {
+  const host = await context.newPage();
+  await host.goto("/");
+  await expect(host.getByTestId("signal-state")).toHaveText("online");
+  const tablet = await pair(context, host),
+    lecture = await context.newPage();
+  await lecture.goto("http://127.0.0.1:5180/watch?v=abcdefghijk");
+  await lecture.waitForFunction(
+    () => document.querySelector("video")!.readyState >= 2,
+  );
+  const widget = lecture.locator("[data-picknote-s2]"),
+    brand = widget.locator(".brand"),
+    handle = widget.locator(".handle");
+  await expect(brand).toHaveAttribute("aria-expanded", "false");
+  await expect(widget.locator(".pick")).toBeHidden();
+  const defaultPosition = (await widget.boundingBox())!;
+  async function inside() {
+    await expect
+      .poll(() =>
+        lecture.evaluate(() => {
+          const w = document
+              .querySelector("[data-picknote-s2]")!
+              .getBoundingClientRect(),
+            v = document.querySelector("video")!.getBoundingClientRect();
+          return (
+            w.left >= Math.max(0, v.left) - 1 &&
+            w.top >= Math.max(0, v.top) - 1 &&
+            w.right <= Math.min(innerWidth, v.right) + 1 &&
+            w.bottom <= Math.min(innerHeight, v.bottom) + 1
+          );
+        }),
+      )
+      .toBe(true);
+  }
+  async function drag(x: number, y: number) {
+    const r = (await handle.boundingBox())!;
+    await lecture.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+    await lecture.mouse.down();
+    await lecture.mouse.move(x, y, { steps: 8 });
+    await lecture.mouse.up();
+    await lecture.waitForTimeout(270);
+    await inside();
+  }
+  await drag(620, 400);
+  const before = (await widget.boundingBox())!;
+  await lecture.reload();
+  await expect(brand).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        Math.abs((await widget.boundingBox())!.x - before.x) +
+        Math.abs((await widget.boundingBox())!.y - before.y),
+    )
+    .toBeLessThan(2);
+  await brand.click();
+  await drag(5, 5);
+  await expect(widget.locator(".toggle")).toHaveText("History (0)");
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 0 of 0");
+  await brand.click();
+  await lecture.evaluate(() => {
+    history.pushState({}, "", "/watch?v=lmnopqrstuv");
+    document.querySelector("#movie_player")!.classList.add("theatre");
+    document.dispatchEvent(new Event("yt-navigate-finish"));
+  });
+  await inside();
+  await lecture
+    .locator("#movie_player")
+    .evaluate((el) => el.requestFullscreen());
+  await expect
+    .poll(() =>
+      lecture.evaluate(() =>
+        document.fullscreenElement?.contains(
+          document.querySelector("[data-picknote-s2]"),
+        ),
+      ),
+    )
+    .toBe(true);
+  await drag(4000, 4000);
+  await inside();
+  await lecture.evaluate(() => document.exitFullscreen());
+  await inside();
+  await brand.click();
+  await pick(lecture, 1);
+  await brand.click();
+  await expect(widget.locator("[role=status]")).toContainText(
+    "Saved on tablet",
+  );
+  await expect(widget.locator(".panel")).toBeHidden();
+  await expect(widget.locator("img")).toHaveCount(0);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await brand.click();
+  await widget.locator(".toggle").click();
+  await expect(widget.locator("img")).toBeVisible();
+  await brand.click();
+  await expect(widget.locator(".panel")).toBeHidden();
+  await lecture.evaluate(() =>
+    localStorage.setItem(
+      "picknote-widget-position-v1",
+      JSON.stringify({ x: 0.9, y: 0.9, padding: "x".repeat(256) }),
+    ),
+  );
+  await lecture.reload();
+  await expect(brand).toBeVisible();
+  await expect
+    .poll(async () => {
+      const r = (await widget.boundingBox())!;
+      return (
+        Math.abs(r.x - defaultPosition.x) + Math.abs(r.y - defaultPosition.y)
+      );
+    })
+    .toBeLessThan(2);
+  await inside();
+});
+
+test("coalesced pressure samples, layered ink and optional diagnostics preserve save and undo", async ({
+  context,
+}) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await pick(lecture);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await expect(tablet.getByTestId("surface").locator("canvas")).toHaveCount(3);
+  await tablet.evaluate(() => {
+    PointerEvent.prototype.getCoalescedEvents = function () {
+      return [0.2, 0.5, 0.8].map(
+        (p, i) =>
+          new PointerEvent("pointermove", {
+            pointerId: this.pointerId,
+            pointerType: "pen",
+            clientX: this.clientX - 2 + i,
+            clientY: this.clientY,
+            pressure: p,
+          }),
+      );
+    };
+  });
+  await tablet
+    .getByText("Ink timings · software only", { exact: true })
+    .click();
+  await stroke(tablet);
+  const saved = (await pages(tablet))[0].strokes[0];
+  expect(saved.points.length).toBeGreaterThan(20);
+  expect(
+    Math.max(...saved.points.map((p: any) => p.p)) -
+      Math.min(...saved.points.map((p: any) => p.p)),
+  ).toBeGreaterThan(0.1);
+  await expect(tablet.getByTestId("ink-timings")).toContainText(
+    "frameProcessingMs",
+  );
+  await tablet.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect
+    .poll(async () => (await pages(tablet))[0].strokes.length)
+    .toBe(0);
+  await tablet.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect
+    .poll(async () => (await pages(tablet))[0].strokes.length)
+    .toBe(1);
 });

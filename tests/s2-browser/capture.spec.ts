@@ -47,6 +47,7 @@ const test = base.extend<{
     const page = await extension.newPage();
     await page.goto("http://127.0.0.1:5180/watch?v=abcdefghijk");
     await loaded(page);
+    await page.locator("[data-picknote-s2] .brand").click();
     await expect(page.locator("[data-picknote-s2] .pick")).toBeVisible();
     await use(page);
   },
@@ -68,9 +69,21 @@ async function seek(page: Page, time: number) {
     });
   }, time);
 }
-const meta = async (page: Page) =>
-  JSON.parse(await page.locator("[data-picknote-s2] .metadata").innerText());
+const meta = async (page: Page) => {
+  if (await page.locator("[data-picknote-s2] .panel").isHidden()) {
+    if (await page.locator("[data-picknote-s2] .toggle").isHidden())
+      await page.locator("[data-picknote-s2] .brand").click();
+    await page.locator("[data-picknote-s2] .toggle").click();
+  }
+  return JSON.parse(
+    await page.locator("[data-picknote-s2] .metadata").innerText(),
+  );
+};
 async function pick(page: Page) {
+  if (await page.locator("[data-picknote-s2] .pick").isHidden())
+    await page.locator("[data-picknote-s2] .brand").click();
+  if (await page.locator("[data-picknote-s2] .panel").isHidden())
+    await page.locator("[data-picknote-s2] .toggle").click();
   const old = (await page.locator("[data-picknote-s2] .metadata").count())
     ? (await meta(page)).capturedAt
     : "";
@@ -512,6 +525,7 @@ test("successful direct capture and content initialization clear stale badges", 
   await expect.poll(badge).toBe("");
   await setError();
   await page.reload();
+  await page.locator("[data-picknote-s2] .brand").click();
   await expect(page.locator("[data-picknote-s2] .pick")).toBeVisible();
   await expect.poll(badge).toBe("");
 });
