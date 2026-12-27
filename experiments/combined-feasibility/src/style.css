@@ -96,6 +96,16 @@ a {
   height: 40px;
   overflow: auto;
 }
+.pairing-controls {
+  flex: none;
+  padding: 8px;
+  border: 1px solid #8da8c2;
+  border-radius: 4px;
+  background: #e5eaf0;
+}
+.pairing-controls p {
+  margin: 0 0 4px;
+}
 .notebook {
   flex: 1;
   min-height: 0;

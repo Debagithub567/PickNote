@@ -16,7 +16,9 @@ import { InkSurface } from "./InkSurface";
 import { bridgeSchema } from "./bridge";
 import "./style.css";
 function App() {
-  const tablet = new URLSearchParams(location.hash.slice(1)).has("session");
+  const joinParams = new URLSearchParams(location.hash.slice(1));
+  const tablet = joinParams.has("session") || joinParams.has("token");
+  const wrongHostOrigin = !tablet && location.hostname !== "localhost";
   const [, render] = useState(0),
     [logs, setLogs] = useState<string[]>([]),
     [book, setBook] = useState<Notebook>(),
@@ -139,6 +141,8 @@ function App() {
     }
     async function start() {
       if (tablet) {
+        setStatus("Opening local notebook before connecting…");
+        log("Editor lock acquired; opening IndexedDB");
         store.current = await NotebookStore.open();
         if (!alive) {
           store.current.close();
@@ -148,6 +152,7 @@ function App() {
         setBook({ ...store.current.notebook });
         if (store.current.notebook.pages[0])
           select(store.current.notebook.pages[0].id);
+        log("Local notebook ready; starting signaling");
       }
       if (!alive) return;
       const c = new CombinedSession(tablet, update, log, receive, known);
@@ -157,10 +162,14 @@ function App() {
           ? "Notebook recovered locally; pair or resume connection"
           : "Open YouTube in this browser and pair a tablet",
       );
-      const config = await fetch("/api/config").then((r) => r.json());
+      const config = await fetch("/api/config").then((r) => {
+        if (!r.ok) throw Error("Connection configuration HTTP " + r.status);
+        return r.json();
+      });
       if (!alive) return;
       c.peer.configuration = { iceServers: config.iceServers };
       pairingBase = config.pairingBaseUrl ?? location.origin;
+      log("Connection configuration loaded");
       update();
     }
     let pairingBase = location.origin,
@@ -183,32 +192,58 @@ function App() {
       }
     }, 200);
     if (tablet) {
-      if (!navigator.locks)
-        setStatus("Storage editing requires browser Web Locks support");
-      else
-        void navigator.locks.request(
-          "picknote-combined-editor",
-          { ifAvailable: true },
-          async (lock) => {
-            if (!lock) {
-              setStatus("Close the other combined tablet tab before editing");
-              return;
-            }
-            try {
-              await start();
-              if (alive)
-                await new Promise<void>((resolve) => {
-                  release = resolve;
-                });
-            } catch (e) {
-              if (alive)
-                setStatus(
-                  "Storage unavailable or invalid; existing data preserved: " +
-                    String(e),
-                );
-            }
-          },
+      log("Tablet startup at " + location.origin);
+      if (!isSecureContext) {
+        setStatus(
+          "Tablet startup blocked: trusted HTTPS is required. Trust the existing PickNote CA, then reopen the fresh laptop QR link. Do not bypass certificate warnings.",
         );
+        log("Startup stopped before signaling: insecure context");
+      } else if (!navigator.locks) {
+        setStatus(
+          "Storage editing requires browser Web Locks support. Open the fresh pairing QR in a supported browser such as current Chrome, with one notebook tab.",
+        );
+        log("Startup stopped before signaling: Web Locks unavailable");
+      } else
+        void navigator.locks
+          .request(
+            "picknote-combined-editor",
+            { ifAvailable: true },
+            async (lock) => {
+              if (!lock) {
+                setStatus("Close the other combined tablet tab before editing");
+                log(
+                  "Startup stopped before signaling: another editor holds the lock",
+                );
+                return;
+              }
+              try {
+                await start();
+                if (alive)
+                  await new Promise<void>((resolve) => {
+                    release = resolve;
+                  });
+              } catch (e) {
+                log(
+                  "Notebook startup failed before signaling; existing data preserved",
+                );
+                if (alive)
+                  setStatus(
+                    "Storage unavailable or invalid; existing data preserved: " +
+                      String(e),
+                  );
+              }
+            },
+          )
+          .catch(() => {
+            if (alive) {
+              setStatus(
+                "Notebook editor lock unavailable; close other notebook tabs and reopen the fresh pairing QR in a supported browser. Existing data preserved.",
+              );
+              log(
+                "Startup stopped before signaling: editor lock request failed",
+              );
+            }
+          });
     } else void start().catch((e) => setStatus(String(e)));
     let queue = Promise.resolve(),
       queued = 0;
@@ -408,7 +443,7 @@ function App() {
       <p>
         Signaling:{" "}
         <strong data-testid="signal-state">
-          {c?.online ? "online" : "offline"}
+          {c?.signalState ?? "not started"}
         </strong>{" "}
         · Peer:{" "}
         <strong data-testid="peer-state">{c?.peer.state ?? "idle"}</strong>
@@ -416,14 +451,48 @@ function App() {
       <p role="status" data-testid="status">
         {status}
       </p>
+      {(!tablet || !c?.ready) && (
+        <section className="pairing-controls" aria-label="Device pairing">
+          <p role="status" data-testid="pairing-status">
+            {wrongHostOrigin
+              ? "This base URL has no tablet pairing credentials. Open https://localhost:5190/ on the laptop, create a session, then scan its fresh QR on the tablet."
+              : (c?.pairingHint ??
+                "Starting device pairing; check the startup status above.")}
+          </p>
+          {tablet ? (
+            <button
+              disabled={
+                !c?.online || !c.validJoinLink || c.joining || !!c.session
+              }
+              onClick={() => action(() => c?.requestJoin())}
+            >
+              Request to join
+            </button>
+          ) : (
+            <>
+              <button
+                disabled={wrongHostOrigin || !c?.online || !!c.session}
+                onClick={() => action(() => c?.create())}
+              >
+                Create session
+              </button>
+              {c?.pending && (
+                <span>
+                  Tablet requests access.{" "}
+                  <button onClick={() => action(() => c.approve())}>
+                    Approve
+                  </button>
+                  <button onClick={() => action(() => c.reject())}>
+                    Reject
+                  </button>
+                </span>
+              )}
+            </>
+          )}
+        </section>
+      )}
       {!tablet ? (
         <section>
-          <button
-            disabled={!c?.online || !!c.session}
-            onClick={() => action(() => c?.create())}
-          >
-            Create session
-          </button>
           {qr && (
             <img alt="Pairing QR code" width="220" height="220" src={qr} />
           )}
@@ -431,13 +500,6 @@ function App() {
             <a data-testid="pairing-link" href={link}>
               Open tablet pairing link
             </a>
-          )}
-          {c?.pending && (
-            <p>
-              Tablet requests access.{" "}
-              <button onClick={() => action(() => c.approve())}>Approve</button>
-              <button onClick={() => action(() => c.reject())}>Reject</button>
-            </p>
           )}
           <p>
             Keep exactly one host tab open at https://localhost:5190/. Use the
@@ -495,7 +557,7 @@ function App() {
                 ? `${newSlides} new slide${newSlides === 1 ? "" : "s"} saved. Your current page is unchanged; use Next page or Latest slide.`
                 : pageTotal
                   ? "All slides saved locally. Use Previous and Next to review your notes."
-                  : "Waiting for the first slide. Pair below, then Pick frame on the laptop."}
+                  : "Waiting for the first slide. Complete pairing above, then Pick frame on the laptop."}
             </p>
             <div
               className="export-feedback"
@@ -543,14 +605,6 @@ function App() {
         open={!tablet || !c?.session ? true : undefined}
       >
         <summary>Connection and diagnostics</summary>
-        {tablet && (
-          <button
-            disabled={!c?.online || !!c.session}
-            onClick={() => action(() => c?.requestJoin())}
-          >
-            Request to join
-          </button>
-        )}
         {tablet && page && (
           <p data-testid="page-metadata">{JSON.stringify(page.metadata)}</p>
         )}
