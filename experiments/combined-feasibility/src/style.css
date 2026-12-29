@@ -12,7 +12,8 @@ main {
   padding: 16px;
 }
 button,
-input {
+input,
+select {
   font: inherit;
 }
 button {
@@ -228,8 +229,13 @@ a {
   line-height: 24px;
 }
 .ink-timings pre {
+  height: 96px;
   max-height: 96px;
   overflow: auto;
   margin: 0;
   font-size: 11px;
+}
+
+.tablet-view select {
+  min-height: 44px;
 }

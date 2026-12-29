@@ -4,7 +4,7 @@ import {
   History,
   limits,
   pressure,
-  smooth,
+  InkInput,
   toWorld,
   zoom,
   type Point,
@@ -41,7 +41,12 @@ export function InkSurface({
     [status, setStatus] = useState("Saved to IndexedDB");
   const controls = useRef({ tool, color, width, stylus });
   controls.current = { tool, color, width, stylus };
-  const actions = useRef({ undo: () => {}, redo: () => {}, reset: () => {} }),
+  const actions = useRef({
+      undo: () => {},
+      redo: () => {},
+      reset: () => {},
+      background: (_value: "ruled" | "blank") => {},
+    }),
     save = useRef(onSave),
     busy = useRef(onBusy),
     rendered = useRef(onRendered);
@@ -63,6 +68,7 @@ export function InkSurface({
         timings,
       );
     image.src = url;
+    painter.setBackground(page.background ?? "ruled");
     let firstPaint = true,
       alive = true,
       dirty = true,
@@ -76,17 +82,21 @@ export function InkSurface({
       previousFrame: number | undefined;
     function requestPaint(input = false) {
       dirty = true;
-      if (input) pendingInput = performance.now();
+      if (input && pendingInput === undefined) pendingInput = performance.now();
       if (!raf) raf = requestAnimationFrame(frame);
     }
+    let input = new InkInput();
     const touches = new Map<number, { x: number; y: number }>();
     image.onload = () => {
       painter.invalidate(true);
       requestPaint();
     };
-    const observer = new ResizeObserver(() => {
-      const r = el.getBoundingClientRect();
-      painter.resize(r.width, r.height, devicePixelRatio || 1);
+    let layoutWidth = 0,
+      layoutHeight = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      layoutWidth = entry.contentRect.width;
+      layoutHeight = entry.contentRect.height;
+      painter.resize(layoutWidth, layoutHeight, devicePixelRatio || 1);
       requestPaint();
     });
     observer.observe(el);
@@ -121,6 +131,7 @@ export function InkSurface({
         if (alive) setStatus("Save failed: " + String(e));
       } finally {
         timings.add("saveCompletionMs", performance.now() - began);
+        if (pen !== undefined) timings.count("saveCompletedDuringStroke");
         saving = false;
         if (!saveError && savedRevision !== revision) void flush();
       }
@@ -146,7 +157,7 @@ export function InkSurface({
       saveError = false;
       if (alive) setStatus("Unsaved changes");
       clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => void flush(), 180);
+      saveTimer = setTimeout(() => void flush(), 650);
     }
     function end(cancel = false) {
       if (current && !cancel) {
@@ -160,6 +171,12 @@ export function InkSurface({
       }
       if (cancel) painter.cancel();
       history.endGroup();
+      timings.count("acceptedSamples", input.stats.accepted);
+      timings.count("duplicateSamples", input.stats.duplicates);
+      timings.count("outOfOrderSamples", input.stats.outOfOrder);
+      timings.count("invalidSamples", input.stats.invalid);
+      timings.add("filterLagPx", input.stats.maxLagPx);
+      timings.add("sampleGapMs", input.stats.maxGapMs);
       current = undefined;
       pen = undefined;
       last = undefined;
@@ -168,7 +185,7 @@ export function InkSurface({
       busy.current(false);
       if (savedRevision !== revision) {
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => void flush(), 180);
+        saveTimer = setTimeout(() => void flush(), 650);
       }
     }
     function edit(fn: () => void) {
@@ -177,6 +194,10 @@ export function InkSurface({
       changed();
     }
     actions.current = {
+      background: (value) => {
+        painter.setBackground(value);
+        requestPaint();
+      },
       undo: () => edit(() => history.undo()),
       redo: () => edit(() => history.redo()),
       reset: () => {
@@ -188,13 +209,31 @@ export function InkSurface({
       },
     };
     const local = (e: PointerEvent, r = el.getBoundingClientRect()) => {
-      return { x: e.clientX - r.left, y: e.clientY - r.top };
+      return {
+        x:
+          ((e.clientX - r.left) * (layoutWidth || r.width)) /
+          Math.max(1, r.width),
+        y:
+          ((e.clientY - r.top) * (layoutHeight || r.height)) /
+          Math.max(1, r.height),
+      };
     };
     function sample(e: PointerEvent, final = false, rect?: DOMRect) {
-      const p = local(e, rect),
-        w = toWorld(p.x, p.y, view);
-      w.p = pressure(e.pressure, e.pointerType);
-      if (final && current?.points.length) w.p = current.points.at(-1)!.p;
+      const p = local(e, rect);
+      const accepted = current
+        ? input.push(
+            {
+              ...p,
+              pressure: e.pressure,
+              pointerType: e.pointerType,
+              timeStamp: e.timeStamp,
+            },
+            final,
+          )
+        : { ...p, p: pressure(e.pressure, e.pointerType) };
+      if (!accepted) return;
+      const w = toWorld(accepted.x, accepted.y, view);
+      w.p = accepted.p;
       // Keep ink inside the same fixed page area exported to PDF.
       w.x = Math.max(0, Math.min(g.width, w.x));
       w.y = Math.max(0, Math.min(g.height, w.y));
@@ -204,8 +243,7 @@ export function InkSurface({
           setStatus("Stroke limit reached; lift pen");
           return;
         }
-        const a = current.points.at(-1);
-        current.points.push(a ? smooth(a, w) : w);
+        current.points.push(w);
       }
       if (last) {
         history.erase(last, w, 12 / view.scale);
@@ -235,6 +273,9 @@ export function InkSurface({
       e.preventDefault();
       touches.clear();
       pen = e.pointerId;
+      clearTimeout(saveTimer);
+      input = new InkInput();
+      timings.count("strokes");
       el.setPointerCapture(pen);
       busy.current(true);
       if (controls.current.tool === "eraser" || e.button === 5) {
@@ -243,6 +284,7 @@ export function InkSurface({
         last = toWorld(p.x, p.y, view);
       } else
         current = {
+          rendering: "continuous-v1",
           color: controls.current.color,
           width: controls.current.width,
           points: [],
@@ -290,8 +332,21 @@ export function InkSurface({
       const began = performance.now(),
         rect = el.getBoundingClientRect(),
         coalesced = e.getCoalescedEvents?.() ?? [];
-      for (const p of coalesced.length ? coalesced : [e])
-        sample(p, false, rect);
+      timings.add("eventAgeMs", Math.max(0, began - e.timeStamp));
+      timings.add("coalescedBatchSize", coalesced.length);
+      const samples = (coalesced.length ? [...coalesced.slice(-256), e] : [e])
+        .filter((p) => p.pointerId === pen)
+        .sort((a, b) => a.timeStamp - b.timeStamp);
+      timings.count(
+        "coalescedSamplesClipped",
+        Math.max(0, coalesced.length - 256),
+      );
+      if (samples.length) {
+        const oldest = Math.min(began, samples[0].timeStamp);
+        timings.add("oldestCoalescedAgeMs", Math.max(0, began - oldest));
+        pendingInput = Math.min(pendingInput ?? began, oldest);
+      }
+      for (const p of samples) sample(p, false, rect);
       timings.add("pointerBatchMs", performance.now() - began);
     }
     function up(e: PointerEvent) {
@@ -344,9 +399,19 @@ export function InkSurface({
       }
     }
     const timingTimer = setInterval(() => {
-      if (timings.enabled && timingOutput.current)
+      if (pen === undefined && timings.enabled && timingOutput.current)
         timingOutput.current.textContent = JSON.stringify(
-          timings.snapshot(),
+          {
+            ...timings.snapshot(),
+            view,
+            dpr: devicePixelRatio,
+            canvas: {
+              width: cv.width,
+              height: cv.height,
+              cssWidth: layoutWidth,
+              cssHeight: layoutHeight,
+            },
+          },
           null,
           2,
         );
@@ -378,6 +443,9 @@ export function InkSurface({
       window.removeEventListener("blur", blur);
     };
   }, [page.id]);
+  useEffect(() => {
+    actions.current.background(page.background ?? "ruled");
+  }, [page.background]);
   const tools = (
     <div className="ink-controls">
       <nav aria-label="Pen toolbar">
@@ -433,8 +501,9 @@ export function InkSurface({
       >
         <summary>Ink timings · software only</summary>
         <pre ref={timingOutput} data-testid="ink-timings">
-          Open while writing to sample the latest 240 frames. Canvas submission
-          is not physical pen-to-display latency.
+          Open before writing; lift the pen to refresh input/frame diagnostics.
+          Latest 240 samples per metric. Canvas submission is not physical
+          pen-to-display latency.
         </pre>
       </details>
     </div>

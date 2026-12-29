@@ -29,6 +29,7 @@ function App() {
     [status, setStatus] = useState("Starting…"),
     [measurements, setMeasurements] = useState<Record<string, unknown>>({}),
     [exporting, setExporting] = useState(false),
+    [backgroundSaving, setBackgroundSaving] = useState(false),
     [newSlides, setNewSlides] = useState(0),
     [toolbar, setToolbar] = useState<HTMLDivElement | null>(null),
     [exportStatus, setExportStatus] = useState(
@@ -395,6 +396,23 @@ function App() {
     await store.current.saveInk(id, strokes);
     setBook({ ...store.current.notebook });
   };
+  async function changeBackground(value: "ruled" | "blank") {
+    if (!page || !store.current || writingRef.current || backgroundSaving)
+      return;
+    setBackgroundSaving(true);
+    try {
+      await flushInk.current?.();
+      await store.current.setBackground(page.id, value);
+      setBook({ ...store.current.notebook });
+      setStatus("Page background saved");
+    } catch (error) {
+      setStatus(
+        "Background save failed; existing page preserved: " + String(error),
+      );
+    } finally {
+      setBackgroundSaving(false);
+    }
+  }
   async function download() {
     if (writingRef.current || exporting) return;
     setExporting(true);
@@ -530,6 +548,22 @@ function App() {
         <section className="notebook" aria-label="Tablet notebook">
           <div className="notebook-toolbar" aria-label="Notebook toolbar">
             <nav aria-label="Notebook page navigation">
+              {page && (
+                <label>
+                  Page background{" "}
+                  <select
+                    aria-label="Page background"
+                    value={page.background ?? "ruled"}
+                    disabled={writing || backgroundSaving || exporting}
+                    onChange={(e) =>
+                      void changeBackground(e.target.value as "ruled" | "blank")
+                    }
+                  >
+                    <option value="ruled">Ruled</option>
+                    <option value="blank">Blank</option>
+                  </select>
+                </label>
+              )}
               <button
                 disabled={writing || pageIndex <= 0}
                 onClick={() => select(book!.pages[pageIndex - 1].id)}
@@ -555,7 +589,9 @@ function App() {
               </button>
               <button
                 className="export-pdf"
-                disabled={!pageTotal || writing || exporting}
+                disabled={
+                  !pageTotal || writing || exporting || backgroundSaving
+                }
                 aria-busy={exporting}
                 onClick={() => void download()}
               >

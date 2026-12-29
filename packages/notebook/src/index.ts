@@ -51,7 +51,10 @@ export const receiptSchema = z.strictObject({
   metrics: z.record(z.string(), z.number().finite().min(0)).optional(),
 });
 export type Receipt = z.infer<typeof receiptSchema>;
+export type PageBackground = "ruled" | "blank";
+export const pageBackgroundSchema = z.enum(["ruled", "blank"]);
 export type Page = {
+  background?: PageBackground;
   id: string;
   image: Blob;
   metadata: CaptureMetadata;
@@ -93,6 +96,8 @@ export function validateNotebook(value: unknown): Notebook {
   for (const p of n.pages) {
     if (
       !p ||
+      (p.background !== undefined &&
+        !pageBackgroundSchema.safeParse(p.background).success) ||
       !z.uuid().safeParse(p.id).success ||
       ids.has(p.id) ||
       !(p.image instanceof Blob) ||

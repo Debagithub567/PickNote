@@ -1,3 +1,4 @@
+import { drawCurve } from "./curves";
 import { drawSegment, drawStroke, type Stroke, type View } from "./index";
 export class InkTimings {
   enabled = false;
@@ -8,9 +9,14 @@ export class InkTimings {
     if (values.length === 240) values.shift();
     values.push(ms);
   }
+  count(name: string, n = 1) {
+    if (this.enabled) this.counters[name] = (this.counters[name] ?? 0) + n;
+  }
+  private counters: Record<string, number> = {};
   snapshot() {
     return {
       softwareOnly: true,
+      counters: { ...this.counters },
       sampleLimit: 240,
       budgetMs: 16.67,
       ...Object.fromEntries(
@@ -29,7 +35,9 @@ export class InkTimings {
               median: at(0.5),
               p95: at(0.95),
               max: at(1),
-              overBudget: values.filter((v) => v > 16.67).length,
+              ...(key.endsWith("Ms")
+                ? { overBudget: values.filter((v) => v > 16.67).length }
+                : {}),
             },
           ];
         }),
@@ -52,6 +60,13 @@ export class InkRenderer {
     private timings: InkTimings,
   ) {
     this.contexts = canvases.map((c) => c.getContext("2d")!);
+  }
+  private background: "ruled" | "blank" = "ruled";
+  setBackground(value: "ruled" | "blank") {
+    if (this.background !== value) {
+      this.background = value;
+      this.backgroundDirty = true;
+    }
   }
   resize(width: number, height: number, dpr: number) {
     // At most 4M pixels per layer (48 MiB for three RGBA buffers, excluding browser copies).
@@ -96,6 +111,18 @@ export class InkRenderer {
       this.painted = 0;
     }
     if (!stroke) return;
+    if (stroke.rendering === "continuous-v1") {
+      // Only immutable, look-ahead-complete curves enter the committed layer.
+      this.transform(1, v);
+      while (this.painted < stroke.points.length - 2)
+        drawCurve(this.contexts[1], stroke, this.painted++);
+      // The latest curve is provisional, so replace it instead of stamping over it.
+      this.clear(2);
+      this.transform(2, v);
+      for (let i = this.painted; i < Math.max(1, stroke.points.length - 1); i++)
+        drawCurve(this.contexts[2], stroke, i);
+      return;
+    }
     this.transform(2, v);
     for (let i = this.painted; i < stroke.points.length; i++)
       drawSegment(
@@ -118,7 +145,11 @@ export class InkRenderer {
         ctx.drawImage(this.image, 0, 0, g.width, g.imageHeight);
       ctx.strokeStyle = "#e1e6ed";
       ctx.lineWidth = 1;
-      for (let y = g.imageHeight + 50; y < g.height; y += 40) {
+      for (
+        let y = g.imageHeight + 50;
+        this.background === "ruled" && y < g.height;
+        y += 40
+      ) {
         ctx.beginPath();
         ctx.moveTo(30, y);
         ctx.lineTo(970, y);
@@ -147,9 +178,11 @@ export class InkRenderer {
     this.active(v, stroke);
     this.contexts[1].setTransform(1, 0, 0, 1, 0, 0);
     this.contexts[1].drawImage(this.canvases[2], 0, 0);
-    this.cancel();
+    this.cancel(false);
   }
-  cancel() {
+  cancel(replay = true) {
+    if (replay && this.current?.rendering === "continuous-v1")
+      this.inkDirty = true;
     this.clear(2);
     this.current = undefined;
     this.painted = 0;

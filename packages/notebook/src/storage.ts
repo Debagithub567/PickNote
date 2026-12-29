@@ -2,6 +2,8 @@ import {
   blankNotebook,
   validateNotebook,
   descriptorSchema,
+  pageBackgroundSchema,
+  type PageBackground,
   type Notebook,
   type Page,
   type Descriptor,
@@ -131,6 +133,23 @@ export class NotebookStore {
       if (!old) throw Error("Page no longer exists");
       const now = new Date().toISOString(),
         page = { ...old, strokes: snapshot, modifiedAt: now };
+      await this.commit(
+        {
+          ...this.notebook,
+          pages: this.notebook.pages.map((p) => (p.id === id ? page : p)),
+          modifiedAt: now,
+        },
+        page,
+      );
+    });
+  }
+  setBackground(id: string, background: PageBackground) {
+    pageBackgroundSchema.parse(background);
+    return this.enqueue(async () => {
+      const old = this.notebook.pages.find((p) => p.id === id);
+      if (!old) throw Error("Page no longer exists");
+      const now = new Date().toISOString();
+      const page = { ...old, background, modifiedAt: now };
       await this.commit(
         {
           ...this.notebook,

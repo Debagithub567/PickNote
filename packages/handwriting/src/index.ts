@@ -1,5 +1,12 @@
+import { drawCurve } from "./curves";
+export { InkInput } from "./input";
 export type Point = { x: number; y: number; p: number };
-export type Stroke = { color: string; width: number; points: Point[] };
+export type Stroke = {
+  color: string;
+  width: number;
+  points: Point[];
+  rendering?: "continuous-v1";
+};
 export type Notebook = { version: 1; strokes: Stroke[] };
 export type View = { x: number; y: number; scale: number };
 export const limits = {
@@ -42,6 +49,7 @@ export function validate(value: unknown): Notebook {
   for (const s of n.strokes) {
     if (
       !s ||
+      (s.rendering !== undefined && s.rendering !== "continuous-v1") ||
       typeof s.color !== "string" ||
       !/^#[0-9a-f]{6}$/i.test(s.color) ||
       !finite(s.width) ||
@@ -170,6 +178,11 @@ export function drawSegment(
   ctx.fill();
 }
 export function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
+  if (s.rendering === "continuous-v1") {
+    for (let i = 0; i < Math.max(1, s.points.length - 1); i++)
+      drawCurve(ctx, s, i);
+    return;
+  }
   s.points.forEach((p, i) =>
     drawSegment(ctx, s.points[Math.max(0, i - 1)], p, s),
   );

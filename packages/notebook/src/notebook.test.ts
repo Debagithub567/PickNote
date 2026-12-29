@@ -244,3 +244,27 @@ it("rejects duplicate page IDs and invalid persisted strokes without altering th
   expect(() => validateNotebook(book)).toThrow("page");
   expect(book.pages.length).toBe(2);
 });
+
+it("treats missing background as legacy ruled without mutating stored data and rejects unknown backgrounds", async () => {
+  const { blob, d } = await capture(),
+    book = blankNotebook(),
+    now = new Date().toISOString();
+  book.pages = [
+    {
+      id: d.id,
+      image: blob,
+      metadata: d.metadata,
+      sha256: d.sha256,
+      strokes: [],
+      createdAt: now,
+      modifiedAt: now,
+    },
+  ];
+  expect(validateNotebook(book).pages[0].background).toBeUndefined();
+  for (const background of ["blank", "ruled"] as const) {
+    book.pages[0].background = background;
+    expect(validateNotebook(book).pages[0].background).toBe(background);
+  }
+  (book.pages[0] as any).background = "grid";
+  expect(() => validateNotebook(book)).toThrow("page");
+});

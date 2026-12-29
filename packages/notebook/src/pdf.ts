@@ -1,3 +1,4 @@
+import { curvePoints, ribbon, inkRadius } from "@picknote/handwriting/curves";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import { geometry, validateNotebook, type Notebook } from "./index";
 export async function exportPDF(
@@ -28,12 +29,40 @@ export async function exportPDF(
       width: g.width,
       height: g.imageHeight,
     });
+    if ((p.background ?? "ruled") === "ruled") {
+      for (let y = g.imageHeight + 50; y < g.height; y += 40)
+        page.drawLine({
+          start: { x: 30, y: h - y },
+          end: { x: 970, y: h - y },
+          thickness: 1,
+          color: rgb(225 / 255, 230 / 255, 237 / 255),
+        });
+    }
     for (const s of p.strokes) {
       const color = rgb(
         parseInt(s.color.slice(1, 3), 16) / 255,
         parseInt(s.color.slice(3, 5), 16) / 255,
         parseInt(s.color.slice(5, 7), 16) / 255,
       );
+      if (s.rendering === "continuous-v1") {
+        for (let i = 0; i < Math.max(1, s.points.length - 1); i++) {
+          const points = curvePoints(s, i),
+            outline = ribbon(s, points);
+          page.drawSvgPath(
+            outline.map((p, i) => `${i ? "L" : "M"} ${p.x} ${p.y}`).join(" ") +
+              " Z",
+            { x: 0, y: h, color },
+          );
+          for (const point of [points[0], points.at(-1)!])
+            page.drawCircle({
+              x: point.x,
+              y: h - point.y,
+              size: inkRadius(s, point),
+              color,
+            });
+        }
+        continue;
+      }
       s.points.forEach((b, i) => {
         const a = s.points[Math.max(0, i - 1)],
           thickness = s.width * (0.2 + (0.8 * (a.p + b.p)) / 2);

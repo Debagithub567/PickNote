@@ -13,6 +13,7 @@ function setup() {
     stroke: vi.fn(),
     arc: vi.fn(),
     fill: vi.fn(),
+    closePath: vi.fn(),
   }));
   const canvases = contexts.map((ctx) => ({
     width: 0,
@@ -78,4 +79,33 @@ it("keeps optional timing samples bounded and disabled by default", () => {
     softwareOnly: true,
     frameMs: { samples: 240, max: 499 },
   });
+});
+
+it("keeps finalized continuous curves stable, replaces the live tail and replays canceled prefixes", () => {
+  const { renderer, contexts } = setup();
+  const s: Stroke = { ...structuredClone(stroke), rendering: "continuous-v1" };
+  renderer.paint(view, [], s);
+  expect(contexts[1].fill).not.toHaveBeenCalled();
+  s.points.push({ x: 30, y: 12, p: 0.5 });
+  renderer.paint(view, [], s);
+  const finalized = contexts[1].fill.mock.calls.length;
+  expect(finalized).toBeGreaterThan(0);
+  renderer.paint(view, [], s);
+  expect(contexts[1].fill).toHaveBeenCalledTimes(finalized);
+  renderer.cancel();
+  renderer.paint(view, []);
+  expect(contexts[1].clearRect).toHaveBeenCalledTimes(2);
+});
+it("background switching changes only the paper and retains the active/committed geometry", () => {
+  const { renderer, contexts } = setup();
+  renderer.paint(view, [stroke]);
+  const ink = contexts[1].stroke.mock.calls.length;
+  contexts[0].stroke.mockClear();
+  renderer.setBackground("blank");
+  renderer.paint(view, [stroke]);
+  expect(contexts[0].stroke).not.toHaveBeenCalled();
+  expect(contexts[1].stroke).toHaveBeenCalledTimes(ink);
+  renderer.setBackground("ruled");
+  renderer.paint(view, [stroke]);
+  expect(contexts[0].stroke).toHaveBeenCalledTimes(24);
 });
