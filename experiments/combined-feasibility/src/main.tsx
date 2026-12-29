@@ -9,6 +9,11 @@ import {
   type ImagePlacement,
   descriptorSchema,
 } from "@picknote/notebook";
+import {
+  notebookBackup,
+  readNotebookBackup,
+  BACKUP_MAX_BYTES,
+} from "@picknote/notebook/backup";
 import { NotebookStore } from "@picknote/notebook/storage";
 import { exportPDF } from "@picknote/notebook/pdf";
 import { verifyImage } from "@picknote/notebook/delivery";
@@ -31,6 +36,14 @@ function App() {
     [measurements, setMeasurements] = useState<Record<string, unknown>>({}),
     [exporting, setExporting] = useState(false),
     [backgroundSaving, setBackgroundSaving] = useState(false),
+    [backupBusy, setBackupBusy] = useState(false),
+    [backupDownload, setBackupDownload] = useState<{
+      url: string;
+      name: string;
+    }>(),
+    [backupStatus, setBackupStatus] = useState(
+      "Editable backups include all images, ink, backgrounds and image placement.",
+    ),
     [newSlides, setNewSlides] = useState(0),
     [toolbar, setToolbar] = useState<HTMLDivElement | null>(null),
     [exportStatus, setExportStatus] = useState(
@@ -43,10 +56,12 @@ function App() {
     }>();
   const flushInk = useRef<(() => Promise<void>) | undefined>(undefined),
     latestId = useRef(""),
-    pdfURL = useRef("");
+    pdfURL = useRef(""),
+    backupURL = useRef("");
   useEffect(
     () => () => {
       if (pdfURL.current) URL.revokeObjectURL(pdfURL.current);
+      if (backupURL.current) URL.revokeObjectURL(backupURL.current);
     },
     [],
   );
@@ -419,6 +434,65 @@ function App() {
       setBackgroundSaving(false);
     }
   }
+  async function backup() {
+    if (!store.current || writingRef.current || backupBusy) return;
+    setBackupBusy(true);
+    try {
+      await flushInk.current?.();
+      await store.current.settled();
+      const blob = await notebookBackup(store.current.notebook),
+        url = URL.createObjectURL(blob);
+      if (backupURL.current) URL.revokeObjectURL(backupURL.current);
+      backupURL.current = url;
+      const name =
+        "PickNote-Backup-" + new Date().toISOString().slice(0, 10) + ".json";
+      setBackupDownload({ url, name });
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.hidden = true;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setBackupStatus(
+        "Backup ready. Tap Save editable backup if needed. Verify the JSON file exists in Downloads and keep a copy outside browser storage.",
+      );
+    } catch (e) {
+      setBackupStatus("Backup failed: " + String(e));
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+  async function restore(file: File) {
+    if (!store.current || writingRef.current || backupBusy) return;
+    setBackupBusy(true);
+    try {
+      if (file.size > BACKUP_MAX_BYTES)
+        throw Error("Backup exceeds size limit");
+      const incoming = await readNotebookBackup(file);
+      if (writingRef.current)
+        throw Error("Finish writing before restoring a backup");
+      if (
+        !window.confirm(
+          "Restore " +
+            incoming.pages.length +
+            " backed-up pages? Only missing pages are added. Conflicting existing pages will never be overwritten. Download a current backup first if needed.",
+        )
+      )
+        return;
+      await flushInk.current?.();
+      await store.current.restoreBackup(incoming);
+      latestId.current = store.current.notebook.pages.at(-1)?.id ?? "";
+      setBook({ ...store.current.notebook });
+      if (!activeRef.current && store.current.notebook.pages[0])
+        select(store.current.notebook.pages[0].id);
+      setBackupStatus("Restore complete. Existing pages were preserved.");
+    } catch (e) {
+      setBackupStatus("Restore failed; existing data preserved: " + String(e));
+    } finally {
+      setBackupBusy(false);
+    }
+  }
   async function download() {
     if (writingRef.current || exporting) return;
     setExporting(true);
@@ -560,7 +634,9 @@ function App() {
                   <select
                     aria-label="Page background"
                     value={page.background ?? "ruled"}
-                    disabled={writing || backgroundSaving || exporting}
+                    disabled={
+                      writing || backupBusy || backgroundSaving || exporting
+                    }
                     onChange={(e) =>
                       void changeBackground(e.target.value as "ruled" | "blank")
                     }
@@ -571,7 +647,7 @@ function App() {
                 </label>
               )}
               <button
-                disabled={writing || pageIndex <= 0}
+                disabled={writing || backupBusy || pageIndex <= 0}
                 onClick={() => select(book!.pages[pageIndex - 1].id)}
               >
                 Previous page
@@ -588,7 +664,12 @@ function App() {
                 Next page
               </button>
               <button
-                disabled={writing || !pageTotal || pageIndex === pageTotal - 1}
+                disabled={
+                  writing ||
+                  backupBusy ||
+                  !pageTotal ||
+                  pageIndex === pageTotal - 1
+                }
                 onClick={() => select(book!.pages.at(-1)!.id)}
               >
                 Latest slide
@@ -596,7 +677,11 @@ function App() {
               <button
                 className="export-pdf"
                 disabled={
-                  !pageTotal || writing || exporting || backgroundSaving
+                  !pageTotal ||
+                  writing ||
+                  backupBusy ||
+                  exporting ||
+                  backgroundSaving
                 }
                 aria-busy={exporting}
                 onClick={() => void download()}
@@ -640,6 +725,7 @@ function App() {
             <InkSurface
               key={page.id}
               page={page}
+              disabled={backupBusy}
               toolbar={toolbar}
               flushRef={flushInk}
               onSave={saveInk}
@@ -662,6 +748,44 @@ function App() {
         open={!tablet || !c?.session ? true : undefined}
       >
         <summary>Connection and diagnostics</summary>
+        {tablet && (
+          <details>
+            <summary>Notebook backup and recovery</summary>
+            <button
+              disabled={writing || backupBusy || backgroundSaving || exporting}
+              onClick={() => void backup()}
+            >
+              Download editable backup
+            </button>
+            {backupDownload && (
+              <a href={backupDownload.url} download={backupDownload.name}>
+                Save editable backup
+              </a>
+            )}
+            <label>
+              Restore editable backup{" "}
+              <input
+                type="file"
+                aria-label="Restore editable backup"
+                accept=".json,application/json"
+                disabled={
+                  writing || backupBusy || backgroundSaving || exporting
+                }
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (file) void restore(file);
+                }}
+              />
+            </label>
+            <p data-testid="backup-status">{backupStatus}</p>
+            <p>
+              Back up before changing Wi-Fi/IP or browser profile. PDFs are
+              reading copies, not editable backups. Restore adds missing pages
+              and refuses conflicting IDs.
+            </p>
+          </details>
+        )}
         {tablet && page && (
           <p data-testid="page-metadata">{JSON.stringify(page.metadata)}</p>
         )}

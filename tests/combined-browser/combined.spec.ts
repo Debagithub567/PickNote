@@ -1636,3 +1636,62 @@ test("image placement uses an explicit mode, preserves page ink and legacy defau
   expect(pixels.placed.slice(0, 3).some((n) => n < 230)).toBe(true);
   await renderer.close();
 });
+
+test("editable backup round-trips images, ink, background and placement and refuses conflicting restore without deletion", async ({
+  context,
+}, info) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await pick(lecture);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await stroke(tablet);
+  await tablet.getByText("Connection and diagnostics", { exact: true }).click();
+  await tablet
+    .getByText("Notebook backup and recovery", { exact: true })
+    .click();
+  const event = tablet.waitForEvent("download");
+  await tablet
+    .getByRole("button", { name: "Download editable backup", exact: true })
+    .click();
+  const download = await event,
+    path = info.outputPath("editable-backup.json");
+  await download.saveAs(path);
+  const data = JSON.parse((await readFile(path)).toString());
+  expect(data.notebook.pages[0].imageBase64.length).toBeGreaterThan(100);
+  const otherContext = await context.browser()!.newContext(),
+    other = await otherContext.newPage();
+  try {
+    await other.goto(tablet.url());
+    await expect(other.getByTestId("page-count")).toHaveText("Page 0 of 0");
+    await other
+      .getByText("Notebook backup and recovery", { exact: true })
+      .click();
+    other.on("dialog", (d) => void d.accept());
+    await other
+      .getByLabel("Restore editable backup", { exact: true })
+      .setInputFiles(path);
+    await expect(other.getByTestId("backup-status")).toContainText(
+      "Restore complete",
+    );
+    await expect(other.getByTestId("page-count")).toHaveText("Page 1 of 1");
+    const restored = (await pages(other))[0],
+      source = (await pages(tablet))[0];
+    expect(restored.strokes).toEqual(source.strokes);
+    expect(restored.sha256).toBe(source.sha256);
+    data.notebook.pages[0].strokes[0].color = "#ff0000";
+    await other
+      .getByLabel("Restore editable backup", { exact: true })
+      .setInputFiles({
+        name: "conflict.json",
+        mimeType: "application/json",
+        buffer: Buffer.from(JSON.stringify(data)),
+      });
+    await expect(other.getByTestId("backup-status")).toContainText("conflicts");
+    expect((await pages(other))[0].strokes).toEqual(source.strokes);
+    await other.reload();
+    await expect(other.getByTestId("page-count")).toHaveText("Page 1 of 1");
+    expect((await pages(other))[0].sha256).toBe(source.sha256);
+  } finally {
+    await otherContext.close();
+  }
+});

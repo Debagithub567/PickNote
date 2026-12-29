@@ -1,5 +1,9 @@
 # S0 feasibility test results
 
+## Personal-use checkpoint — 2026-12-29
+
+User-reported **10/10 latest physical acceptance tests PASS**, including updated S Pen handwriting and Ruled/Blank backgrounds. Minor handwriting refinement deferred. Preserve the approved baseline; new explicit image move/resize mode awaits physical approval and never moves page-anchored ink. Mac command launchers and safe editable backup/recovery are added. Focused **27/27 unit, 5/5 Chromium, 3/3 Brave PASS**, typecheck/build and concurrent-start/stop smoke PASS. No full suite, storage deletion, S3, cross-network support or public deployment. See [checkpoint evidence and limitations](COMBINED-TEST-RESULTS.md) and [daily workflow](../DAILY-USE.md). Existing extended hardware checks remain deferred.
+
 ## User-approved personal-study baseline — 2026-12-29
 
 The user reports **all 10 latest physical acceptance tests passed**, including the updated S Pen handwriting and per-page Ruled/Blank backgrounds. Earlier delivery, recovery, annotations, compact widget and unrestricted dragging remain approved. This is user-reported physical acceptance, not inferred from automation. Minor handwriting refinement is deferred. Freeze this baseline; new image placement is separately awaiting physical approval. Existing extended reliability/device/network limitations remain unverified. S3 and public deployment remain out of scope.

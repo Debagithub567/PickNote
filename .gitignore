@@ -12,3 +12,5 @@ test-results-s2/
 experiments/S2-youtube-capture/.fixtures/
 test-results-combined/
 dist-extension/
+
+.picknote-runtime/

@@ -23,6 +23,7 @@ import {
 } from "@picknote/notebook";
 export function InkSurface({
   page,
+  disabled = false,
   onSave,
   onPlace,
   onBusy,
@@ -30,6 +31,7 @@ export function InkSurface({
   toolbar,
   flushRef,
 }: {
+  disabled?: boolean;
   toolbar: HTMLElement | null;
   flushRef: { current: (() => Promise<void>) | undefined };
   page: Page;
@@ -51,8 +53,8 @@ export function InkSurface({
     [width, setWidth] = useState(4),
     [stylus, setStylus] = useState(true),
     [status, setStatus] = useState("Saved to IndexedDB");
-  const controls = useRef({ tool, color, width, stylus });
-  controls.current = { tool, color, width, stylus };
+  const controls = useRef({ tool, color, width, stylus, disabled });
+  controls.current = { tool, color, width, stylus, disabled };
   const actions = useRef({
       undo: () => {},
       redo: () => {},
@@ -290,7 +292,7 @@ export function InkSurface({
       requestPaint(true);
     }
     function down(e: PointerEvent) {
-      if (placementSaving || imageDrag) return;
+      if (controls.current.disabled || placementSaving || imageDrag) return;
       if (
         controls.current.tool === "image" &&
         pen === undefined &&

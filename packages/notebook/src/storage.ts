@@ -1,3 +1,4 @@
+import { mergeBackup } from "./backup";
 import {
   blankNotebook,
   validateNotebook,
@@ -178,6 +179,29 @@ export class NotebookStore {
         },
         page,
       );
+    });
+  }
+  restoreBackup(incoming: Notebook) {
+    return this.enqueue(async () => {
+      const next = mergeBackup(this.notebook, incoming);
+      await new Promise<void>((resolve, reject) => {
+        const tx = this.db.transaction(["books", "pages"], "readwrite"),
+          { pages, ...book } = next;
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? Error("Restore aborted"));
+        tx.onerror = () => reject(tx.error);
+        try {
+          tx.objectStore("books").put(
+            { ...book, order: pages.map((p) => p.id) },
+            "default",
+          );
+          for (const p of pages) tx.objectStore("pages").put(p, p.id);
+        } catch (error) {
+          tx.abort();
+          reject(error);
+        }
+      });
+      this.notebook = next;
     });
   }
   async settled() {

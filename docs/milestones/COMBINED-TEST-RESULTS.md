@@ -1,5 +1,25 @@
 # Combined feasibility test results
 
+## Personal-use checkpoint — 2026-12-29
+
+The user approved all 10 latest physical tests, including handwriting and Ruled/Blank paper. Minor handwriting refinement is deferred. The approved baseline is committed separately from **new image placement, which awaits physical approval**. No S3, cross-network feature or public deployment.
+
+New behavior: one aspect-locked slide object per fixed-size page, explicit Select/Move image mode, four resize handles, page-bounded drag, backward-compatible optional placement fields and atomic release-save. Pen/Eraser mode cannot move the image. Ink remains page-anchored; images cover rules and ink stays above images, in both canvas and PDF. Cancellation/save failure reverts the preview. Existing pages retain their default full-width image without migration.
+
+Personal packaging: executable Start/Stop PickNote.command files reuse the existing app build/dependencies/extension/trusted CA and detect the assigned private Wi-Fi IP. Concurrent launch requests are serialized; control is a private bounded Unix socket. No arbitrary PID is killed. A changed LAN IP uses the same CA but creates a different tablet browser origin; no automatic migration/deletion. Editable JSON backup validates image integrity and supports atomic merge-only recovery, refusing conflicting IDs. PDF remains a reading copy.
+
+Focused validation:
+
+- `pnpm test packages/notebook/src packages/handwriting/src`: **27/27 PASS**. Backup-specific test additionally rerun after adding non-default placement/background/ink round-trip assertions: **PASS**.
+- `pnpm typecheck`, `pnpm build:combined`, command-file `zsh -n`, `git diff --check`: **PASS**. Existing bundle-size advisory only. No full suite or performance benchmark.
+- Chromium: **5/5 PASS (22.3s)** — image move/resize vs legacy default, unchanged annotations, Pen-mode isolation, refresh persistence, placed-image PDF pixels; editable backup to a separate clean browser context, duplicate-ID conflict refusal and durable recovery; approved pen/background behavior and delivery during writing.
+- Brave: **3/3 PASS (16.9s)** — image placement/PDF, editable backup recovery/conflict refusal, approved continuous ink/dots/persistence.
+- Launcher smoke on this Mac: invoked two simultaneous Start command scripts with browser opening suppressed; both reused **one PID** on localhost/private-LAN HTTPS listeners. Stop command closed both listeners. Startup/stop status and return codes passed. Final restart uses the regular launcher with browser opening enabled.
+
+Focused browser command: `COMBINED_RESTART_TEST=1 pnpm exec playwright test --config playwright.combined.config.ts -g 'image placement uses|editable backup round|continuous pen input|page background defaults|receiving a page during a pen stroke'`; Brave selection uses `COMBINED_BROWSER=brave` with the first three scenarios. Generated profiles, downloads, runtime socket/logs, credentials and build outputs are ignored and not committed.
+
+Daily workflow and safeguards: [Daily use](../DAILY-USE.md). Image movement semantics and physical retest: [Image placement](../IMAGE-PLACEMENT.md). Remaining limits: new image interaction and new backup downloads still need Samsung retest; unchanged 40-page/64MiB/point budgets, one editor, expiring pairing, LAN-origin/profile-bound storage, no offline reload/cloud sync. Extended device/network/latency reliability remains deferred. No fresh hardware compatibility claim comes from these browser tests.
+
 ## User-approved personal-study baseline — 2026-12-29
 
 The user reports **all 10 latest physical acceptance tests passed**, including the updated S Pen handwriting and per-page Ruled/Blank backgrounds. Earlier delivery, recovery, annotations, compact widget and unrestricted dragging remain approved. This is user-reported physical acceptance, not inferred from automation. Minor handwriting refinement is deferred. Freeze this baseline; new image placement is separately awaiting physical approval. Existing extended reliability/device/network limitations remain unverified. S3 and public deployment remain out of scope.

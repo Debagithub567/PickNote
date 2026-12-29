@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./storage": "./src/storage.ts",
     "./pdf": "./src/pdf.ts",
-    "./delivery": "./src/delivery.ts"
+    "./delivery": "./src/delivery.ts",
+    "./backup": "./src/backup.ts"
   },
   "dependencies": {
     "@picknote/connection": "workspace:*",
