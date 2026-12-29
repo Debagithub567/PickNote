@@ -7,8 +7,27 @@ import {
 } from "@playwright/test";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
-const test = base.extend<{ context: BrowserContext }>({
-  context: async ({}, use, info) => {
+import { startCombined } from "../../experiments/combined-feasibility/server";
+const test = base.extend<{
+  context: BrowserContext;
+  restartApp: () => Promise<void>;
+}>({
+  restartApp: async ({}, use) => {
+    if (!process.env.COMBINED_RESTART_TEST) {
+      await use(async () => {});
+      return;
+    }
+    let app = await startCombined();
+    try {
+      await use(async () => {
+        await app.stop();
+        app = await startCombined();
+      });
+    } finally {
+      await app.stop();
+    }
+  },
+  context: async ({ restartApp: _restartApp }, use, info) => {
     const extension = resolve("test-results-combined/extension"),
       context = await chromium.launchPersistentContext(
         info.outputPath("profile"),
@@ -807,7 +826,7 @@ test("ten unique captures remain reachable with tablet controls visible in portr
     expect(result[i].imagePaints).toBeGreaterThan(0);
   }
   expect(result[0].vectorPaints).toBeGreaterThan(0);
-  expect(result[9].vectorPaints).toBe(0);
+  expect(result[9].vectorPaints).toBe(24); // Legacy pages retain ruled paper in PDF.
   await renderer.close();
 });
 
@@ -940,7 +959,7 @@ test("export flushes a just-undone stroke instead of exporting stale saved ink",
   const path = info.outputPath("undo-before-export.pdf");
   await download.saveAs(path);
   const { renderer, result } = await renderedPDF(context, await readFile(path));
-  expect(result[0].vectorPaints).toBe(0);
+  expect(result[0].vectorPaints).toBe(24); // No ink; ruled background remains.
   expect((await pages(tablet))[0].strokes).toHaveLength(0);
   await renderer.close();
 });
@@ -995,7 +1014,7 @@ test("export refuses unsaved ink on storage failure and retries it after storage
   await renderer.close();
 });
 
-test("floating widget drags collapsed/expanded, persists, clamps in player modes and transfers without opening preview", async ({
+test("floating widget stays compact, drags across the viewport, persists and transfers without opening preview", async ({
   context,
 }) => {
   const host = await context.newPage();
@@ -1013,23 +1032,35 @@ test("floating widget drags collapsed/expanded, persists, clamps in player modes
   await expect(brand).toHaveAttribute("aria-expanded", "false");
   await expect(widget.locator(".pick")).toBeHidden();
   const defaultPosition = (await widget.boundingBox())!;
+  expect(defaultPosition.width).toBeLessThan(170);
+  expect(defaultPosition.height).toBeLessThan(45);
+  await expect(widget.locator(".expand-indicator")).toHaveText("▸");
+  await expect(widget.locator(".panel")).toBeHidden();
+  await expect(widget.locator(".feedback")).toBeHidden();
   async function inside() {
     await expect
       .poll(() =>
         lecture.evaluate(() => {
           const w = document
-              .querySelector("[data-picknote-s2]")!
-              .getBoundingClientRect(),
-            v = document.querySelector("video")!.getBoundingClientRect();
-          return (
-            w.left >= Math.max(0, v.left) - 1 &&
-            w.top >= Math.max(0, v.top) - 1 &&
-            w.right <= Math.min(innerWidth, v.right) + 1 &&
-            w.bottom <= Math.min(innerHeight, v.bottom) + 1
-          );
+            .querySelector("[data-picknote-s2]")!
+            .getBoundingClientRect();
+          return {
+            inside:
+              w.left >= -1 &&
+              w.top >= -1 &&
+              w.right <= innerWidth + 1 &&
+              w.bottom <= innerHeight + 1,
+            widget: w.toJSON(),
+            width: innerWidth,
+            height: innerHeight,
+            viewport: {
+              width: visualViewport?.width,
+              height: visualViewport?.height,
+            },
+          };
         }),
       )
-      .toBe(true);
+      .toMatchObject({ inside: true });
   }
   async function drag(x: number, y: number) {
     const r = (await handle.boundingBox())!;
@@ -1040,7 +1071,23 @@ test("floating widget drags collapsed/expanded, persists, clamps in player modes
     await lecture.waitForTimeout(270);
     await inside();
   }
-  await drag(620, 400);
+  // Sidebar, comments and header positions must not clamp to the video.
+  await drag(1100, 300);
+  expect((await widget.boundingBox())!.x).toBeGreaterThan(900);
+  await drag(800, 750);
+  expect((await widget.boundingBox())!.y).toBeGreaterThan(650);
+  await drag(800, 15);
+  expect((await widget.boundingBox())!.y).toBeLessThan(25);
+  await drag(1100, 750);
+  const anchored = (await widget.boundingBox())!;
+  await lecture.evaluate(() => {
+    document.body.style.minHeight = "3000px";
+    window.scrollTo(0, 500);
+  });
+  await expect
+    .poll(async () => Math.abs((await widget.boundingBox())!.y - anchored.y))
+    .toBeLessThan(2);
+  await lecture.evaluate(() => window.scrollTo(0, 0));
   const before = (await widget.boundingBox())!;
   await lecture.reload();
   await expect(brand).toBeVisible();
@@ -1052,6 +1099,8 @@ test("floating widget drags collapsed/expanded, persists, clamps in player modes
     )
     .toBeLessThan(2);
   await brand.click();
+  await expect(widget.locator(".expand-indicator")).toHaveText("▾");
+  expect((await widget.boundingBox())!.width).toBeLessThan(250);
   await drag(5, 5);
   await expect(widget.locator(".toggle")).toHaveText("History (0)");
   await expect(tablet.getByTestId("page-count")).toHaveText("Page 0 of 0");
@@ -1062,6 +1111,7 @@ test("floating widget drags collapsed/expanded, persists, clamps in player modes
     document.dispatchEvent(new Event("yt-navigate-finish"));
   });
   await inside();
+  expect((await widget.boundingBox())!.y).toBeLessThan(25);
   await lecture
     .locator("#movie_player")
     .evaluate((el) => el.requestFullscreen());
@@ -1074,6 +1124,8 @@ test("floating widget drags collapsed/expanded, persists, clamps in player modes
       ),
     )
     .toBe(true);
+  await drag(1100, 750);
+  expect((await widget.boundingBox())!.x).toBeGreaterThan(900);
   await drag(4000, 4000);
   await inside();
   await lecture.evaluate(() => document.exitFullscreen());
@@ -1085,11 +1137,16 @@ test("floating widget drags collapsed/expanded, persists, clamps in player modes
     "Saved on tablet",
   );
   await expect(widget.locator(".panel")).toBeHidden();
+  await expect(widget.locator(".feedback")).toBeHidden();
+  expect((await widget.boundingBox())!.width).toBeLessThan(170);
   await expect(widget.locator("img")).toHaveCount(0);
   await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
   await brand.click();
   await widget.locator(".toggle").click();
   await expect(widget.locator("img")).toBeVisible();
+  await expect(widget.locator(".metadata")).toBeHidden();
+  await widget.getByText("Capture diagnostics", { exact: true }).click();
+  await expect(widget.locator(".metadata")).toBeVisible();
   await brand.click();
   await expect(widget.locator(".panel")).toBeHidden();
   await lecture.evaluate(() =>
@@ -1154,4 +1211,337 @@ test("coalesced pressure samples, layered ink and optional diagnostics preserve 
   await expect
     .poll(async () => (await pages(tablet))[0].strokes.length)
     .toBe(1);
+});
+
+test("connected host wins over a stale query tab; recovered notebook accepts captures after restart and fresh pairing", async ({
+  context,
+  restartApp,
+}) => {
+  const { host, lecture } = await open(context);
+  const stale = await context.newPage();
+  await stale.goto("/?utm_source=chatgpt.com");
+  await expect(stale.getByTestId("signal-state")).toHaveText("online");
+  const tablet = await pair(context, host);
+  for (let time = 1; time <= 3; time++) {
+    await pick(lecture, time);
+    await expect(tablet.getByTestId("page-count")).toHaveText(
+      `Page 1 of ${time}`,
+    );
+    await expect(
+      lecture.locator("[data-picknote-s2] [role=status]"),
+    ).toContainText("Saved on tablet");
+  }
+  await stroke(tablet);
+  const saved = await pages(tablet);
+  expect(saved).toHaveLength(3);
+  expect(saved.filter((p) => p.strokes.length === 1)).toHaveLength(1);
+  await host.getByRole("button", { name: "End session", exact: true }).click();
+  await expect(host.getByTestId("peer-state")).not.toHaveText("connected");
+  await restartApp();
+  await host.reload();
+  await expect(host.getByTestId("signal-state")).toHaveText("online");
+  await host
+    .getByRole("button", { name: "Create session", exact: true })
+    .click();
+  await expect(host.getByTestId("pairing-link")).toBeVisible();
+  const fresh = (await host.getByTestId("pairing-link").getAttribute("href"))!;
+  await tablet.goto(fresh);
+  await tablet.reload();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 3");
+  await expect(tablet.getByTestId("signal-state")).toHaveText("online");
+  await tablet
+    .getByRole("button", { name: "Request to join", exact: true })
+    .click();
+  await host.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(tablet.getByTestId("peer-state")).toHaveText("connected");
+  for (const time of [4, 5]) {
+    await pick(lecture, time);
+    await expect(tablet.getByTestId("page-count")).toHaveText(
+      `Page 1 of ${time}`,
+    );
+    await expect(
+      lecture.locator("[data-picknote-s2] [role=status]"),
+    ).toContainText("Saved on tablet");
+  }
+  const recovered = await pages(tablet);
+  expect(recovered).toHaveLength(5);
+  expect(
+    recovered
+      .filter((p) => saved.some((old) => old.id === p.id))
+      .map((p) => ({
+        id: p.id,
+        sha256: p.sha256,
+        metadata: p.metadata,
+        strokes: p.strokes,
+      })),
+  ).toEqual(
+    saved.map((p) => ({
+      id: p.id,
+      sha256: p.sha256,
+      metadata: p.metadata,
+      strokes: p.strokes,
+    })),
+  );
+  expect(new Set(recovered.map((p) => p.id)).size).toBe(5);
+  await tablet
+    .getByRole("button", { name: "Latest slide", exact: true })
+    .click();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 5 of 5");
+});
+
+test("delivery error is fully readable with duplicate unpaired host tabs", async ({
+  context,
+}) => {
+  const { lecture } = await open(context);
+  const stale = await context.newPage();
+  await stale.goto("/?utm_source=chatgpt.com");
+  await expect(stale.getByTestId("signal-state")).toHaveText("online");
+  await pick(lecture);
+  const status = lecture.locator("[data-picknote-s2] [role=status]");
+  await expect(
+    lecture.locator("[data-picknote-s2] .feedback-summary"),
+  ).toHaveText("Delivery not confirmed");
+  await expect(status).toBeHidden();
+  await lecture.locator("[data-picknote-s2] .feedback summary").click();
+  await expect(status).toBeVisible();
+  await expect(status).toContainText("No connected PickNote host");
+  await expect(status).toContainText("pair/reconnect the tablet and retry");
+  expect(
+    await status.evaluate((el) => {
+      const css = getComputedStyle(el);
+      return (
+        css.whiteSpace !== "nowrap" &&
+        css.textOverflow !== "ellipsis" &&
+        el.scrollHeight <= el.clientHeight
+      );
+    }),
+  ).toBe(true);
+  await expect(lecture.locator("[data-picknote-s2] .toggle")).toHaveText(
+    "History (1)",
+  );
+});
+
+test("page background defaults legacy pages to ruled, preserves ink and images, persists per page and exports matching PDF paper", async ({
+  context,
+}, info) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await pick(lecture, 1);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await expect(
+    lecture.locator("[data-picknote-s2] [role=status]"),
+  ).toContainText("Saved on tablet");
+  const selector = tablet.getByLabel("Page background", { exact: true });
+  await expect(selector).toHaveValue("ruled");
+  await stroke(tablet);
+  const original = (await pages(tablet))[0];
+  expect(original.background).toBeUndefined(); // Existing records need no migration.
+  await selector.selectOption("blank");
+  await expect
+    .poll(async () => (await pages(tablet))[0].background)
+    .toBe("blank");
+  await expect(selector).toBeEnabled();
+  await pick(lecture, 2);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 2");
+  await expect(
+    lecture.locator("[data-picknote-s2] [role=status]"),
+  ).toContainText("Saved on tablet");
+  await tablet
+    .getByRole("button", { name: "Latest slide", exact: true })
+    .click();
+  await expect(selector).toHaveValue("ruled");
+  await tablet.reload();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 2");
+  await expect(selector).toHaveValue("blank");
+  const recovered = (await pages(tablet)).find((p) => p.id === original.id);
+  expect({
+    id: recovered.id,
+    sha256: recovered.sha256,
+    metadata: recovered.metadata,
+    strokes: recovered.strokes,
+  }).toEqual({
+    id: original.id,
+    sha256: original.sha256,
+    metadata: original.metadata,
+    strokes: original.strokes,
+  });
+  const event = tablet.waitForEvent("download");
+  await tablet.getByRole("button", { name: "Export PDF", exact: true }).click();
+  const download = await event,
+    path = info.outputPath("paper-and-continuous-ink.pdf");
+  await download.saveAs(path);
+  const { renderer, result } = await renderedPDF(context, await readFile(path));
+  expect(result[0].vectorPaints).toBeGreaterThan(0);
+  expect(result[1].vectorPaints).toBe(24);
+  expect(result.map((p: any) => p.imagePaints)).toEqual([1, 1]);
+  const pixels = await renderer.evaluate(() =>
+    [...document.querySelectorAll("canvas")].map((c) => [
+      ...c.getContext("2d")!.getImageData(500, 612, 1, 1).data,
+    ]),
+  );
+  expect(pixels[0].slice(0, 3).every((channel: number) => channel >= 253)).toBe(
+    true,
+  );
+  expect(pixels[1][0]).toBeLessThan(250);
+  await renderer.close();
+  await selector.selectOption("ruled");
+  await expect(selector).toBeEnabled();
+  await expect
+    .poll(
+      async () =>
+        (await pages(tablet)).find((p) => p.id === original.id).background,
+    )
+    .toBe("ruled");
+  expect(
+    (await pages(tablet)).find((p) => p.id === original.id).strokes,
+  ).toEqual(original.strokes);
+});
+
+test("continuous pen input retains dots, endpoints and live/replayed geometry with bounded physical-test diagnostics", async ({
+  context,
+}) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await pick(lecture);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await tablet
+    .getByText("Ink timings · software only", { exact: true })
+    .click();
+  await stroke(tablet);
+  const before = (await pages(tablet))[0].strokes;
+  expect(before[0].rendering).toBe("continuous-v1");
+  await tablet.getByTestId("surface").evaluate((el) => {
+    el.style.transform = "scale(0.9)";
+    el.style.transformOrigin = "top left";
+  });
+  const expected = await tablet.getByTestId("surface").evaluate((el) => {
+    const r = el.getBoundingClientRect(),
+      css = getComputedStyle(el);
+    return {
+      x: ((220 * parseFloat(css.width)) / r.width - 15) / 0.65,
+      y: ((100 * parseFloat(css.height)) / r.height - 15) / 0.65,
+    };
+  });
+  const box = (await tablet.getByTestId("surface").boundingBox())!,
+    cdp = await context.newCDPSession(tablet);
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: box.x + 220,
+    y: box.y + 100,
+    button: "left",
+    buttons: 1,
+    clickCount: 1,
+    pointerType: "pen",
+    force: 0.03,
+  });
+  await expect(
+    tablet.getByLabel("Page background", { exact: true }),
+  ).toBeDisabled();
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: box.x + 220,
+    y: box.y + 100,
+    button: "left",
+    buttons: 0,
+    pointerType: "pen",
+  });
+  await cdp.detach();
+  await expect
+    .poll(async () => (await pages(tablet))[0].strokes.length)
+    .toBe(2);
+  const saved = (await pages(tablet))[0].strokes;
+  expect(saved[1].points).toHaveLength(1);
+  expect(saved[1].points[0].p).toBeCloseTo(0.03);
+  expect(Math.abs(saved[1].points[0].x - expected.x)).toBeLessThan(1);
+  expect(Math.abs(saved[1].points[0].y - expected.y)).toBeLessThan(1);
+  await expect(tablet.getByTestId("ink-timings")).toContainText(
+    "acceptedSamples",
+  );
+  await expect(tablet.getByTestId("ink-timings")).toContainText("eventAgeMs");
+  await tablet.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect
+    .poll(async () => (await pages(tablet))[0].strokes.length)
+    .toBe(1);
+  await tablet.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect
+    .poll(async () => (await pages(tablet))[0].strokes.length)
+    .toBe(2);
+  await tablet.reload();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  expect((await pages(tablet))[0].strokes).toEqual(saved);
+});
+
+test("continuous raster matches replay at fractional pan and zoom across DPRs and cancellation removes active prefixes", async ({
+  context,
+}) => {
+  const page = await context.newPage();
+  await page.goto("/");
+  const results = await page.evaluate(async (rendererPath) => {
+    const modulePath = "/@fs" + rendererPath;
+    const { InkRenderer, InkTimings } = await import(modulePath);
+    const output = [];
+    for (const dpr of [1, 2]) {
+      const canvases = Array.from({ length: 3 }, () =>
+        document.createElement("canvas"),
+      );
+      const renderer = new InkRenderer(
+        canvases,
+        new Image(),
+        { width: 1000, imageHeight: 200, height: 1200 },
+        new InkTimings(),
+      );
+      renderer.resize(400, 300, dpr);
+      const view = { x: 23.25, y: -12.75, scale: 1.7 },
+        s = {
+          rendering: "continuous-v1",
+          width: 5,
+          color: "#163d78",
+          points: [] as { x: number; y: number; p: number }[],
+        };
+      const points = [
+        { x: 20, y: 40, p: 0.1 },
+        { x: 25, y: 41, p: 0.3 },
+        { x: 30, y: 43, p: 0.8 },
+        { x: 30, y: 50, p: 0.2 },
+        { x: 35, y: 55, p: 0.4 },
+        { x: 40, y: 50, p: 0.6 },
+      ];
+      for (const p of points) {
+        s.points.push(p);
+        renderer.paint(view, [], s);
+      }
+      renderer.commit(view, [s], s);
+      const ctx = canvases[1].getContext("2d")!,
+        w = canvases[1].width,
+        h = canvases[1].height;
+      const live = ctx.getImageData(0, 0, w, h).data;
+      renderer.invalidate();
+      renderer.paint(view, [s]);
+      const replay = ctx.getImageData(0, 0, w, h).data;
+      let difference = 0,
+        pixels = 0;
+      for (let i = 0; i < live.length; i++) {
+        difference += Math.abs(live[i] - replay[i]);
+        if (live[i] || replay[i]) pixels++;
+      }
+      renderer.paint(view, [], s);
+      renderer.cancel();
+      renderer.paint(view, []);
+      const cleared = ctx
+        .getImageData(0, 0, w, h)
+        .data.every((n: number, i: number) => i % 4 !== 3 || n < 8);
+      output.push({
+        dpr,
+        meanDelta: difference / Math.max(1, pixels),
+        cleared,
+        painted: live.some((n: number) => n > 0),
+      });
+    }
+    return output;
+  }, resolve("packages/handwriting/src/renderer.ts"));
+  for (const result of results) {
+    expect(result.painted).toBe(true);
+    expect(result.cleared).toBe(true);
+    expect(result.meanDelta).toBeLessThan(1);
+  }
 });

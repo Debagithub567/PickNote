@@ -75,6 +75,11 @@ const meta = async (page: Page) => {
       await page.locator("[data-picknote-s2] .brand").click();
     await page.locator("[data-picknote-s2] .toggle").click();
   }
+  if (await page.locator("[data-picknote-s2] .metadata").isHidden())
+    await page
+      .locator("[data-picknote-s2]")
+      .getByText("Capture diagnostics", { exact: true })
+      .click();
   return JSON.parse(
     await page.locator("[data-picknote-s2] .metadata").innerText(),
   );
