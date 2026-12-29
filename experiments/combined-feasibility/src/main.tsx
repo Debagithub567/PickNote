@@ -6,6 +6,7 @@ import {
   type Descriptor,
   type Notebook,
   type Page,
+  type ImagePlacement,
   descriptorSchema,
 } from "@picknote/notebook";
 import { NotebookStore } from "@picknote/notebook/storage";
@@ -396,6 +397,11 @@ function App() {
     await store.current.saveInk(id, strokes);
     setBook({ ...store.current.notebook });
   };
+  const savePlacement = async (id: string, placement: ImagePlacement) => {
+    if (!store.current) throw Error("Storage unavailable");
+    await store.current.setImagePlacement(id, placement);
+    setBook({ ...store.current.notebook });
+  };
   async function changeBackground(value: "ruled" | "blank") {
     if (!page || !store.current || writingRef.current || backgroundSaving)
       return;
@@ -637,6 +643,7 @@ function App() {
               toolbar={toolbar}
               flushRef={flushInk}
               onSave={saveInk}
+              onPlace={savePlacement}
               onRendered={(id) => displayWaiters.current.get(id)?.()}
               onBusy={(v) => {
                 writingRef.current = v;

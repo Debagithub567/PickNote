@@ -1,6 +1,11 @@
 import { curvePoints, ribbon, inkRadius } from "@picknote/handwriting/curves";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
-import { geometry, validateNotebook, type Notebook } from "./index";
+import {
+  geometry,
+  defaultPlacement,
+  validateNotebook,
+  type Notebook,
+} from "./index";
 export async function exportPDF(
   notebook: Notebook,
   onProgress?: (progress: { completed: number; total: number }) => void,
@@ -23,12 +28,7 @@ export async function exportPDF(
       h = g.height + footer,
       page = pdf.addPage([g.width, h]);
     const image = await pdf.embedPng(await p.image.arrayBuffer());
-    page.drawImage(image, {
-      x: 0,
-      y: h - g.imageHeight,
-      width: g.width,
-      height: g.imageHeight,
-    });
+    const placement = p.imagePlacement ?? defaultPlacement(p.metadata);
     if ((p.background ?? "ruled") === "ruled") {
       for (let y = g.imageHeight + 50; y < g.height; y += 40)
         page.drawLine({
@@ -38,6 +38,12 @@ export async function exportPDF(
           color: rgb(225 / 255, 230 / 255, 237 / 255),
         });
     }
+    page.drawImage(image, {
+      x: placement.x,
+      y: h - placement.y - placement.height,
+      width: placement.width,
+      height: placement.height,
+    });
     for (const s of p.strokes) {
       const color = rgb(
         parseInt(s.color.slice(1, 3), 16) / 255,

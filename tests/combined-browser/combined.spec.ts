@@ -1545,3 +1545,94 @@ test("continuous raster matches replay at fractional pan and zoom across DPRs an
     expect(result.meanDelta).toBeLessThan(1);
   }
 });
+
+test("image placement uses an explicit mode, preserves page ink and legacy defaults, persists resize/move and matches PDF", async ({
+  context,
+}, info) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await pick(lecture);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await expect(
+    lecture.locator("[data-picknote-s2] [role=status]"),
+  ).toContainText("Saved on tablet");
+  await stroke(tablet);
+  const original = (await pages(tablet))[0];
+  expect(original.imagePlacement).toBeUndefined();
+  await tablet
+    .getByLabel("Page background", { exact: true })
+    .selectOption("blank");
+  await expect(
+    tablet.getByLabel("Page background", { exact: true }),
+  ).toBeEnabled();
+  await tablet
+    .getByRole("button", { name: "Select/Move image", exact: true })
+    .click();
+  await expect(tablet.getByTestId("image-selection")).toBeVisible();
+  const handle = tablet.getByRole("button", {
+      name: "Resize image nw",
+      exact: true,
+    }),
+    h = (await handle.boundingBox())!;
+  await tablet.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+  await tablet.mouse.down();
+  await tablet.mouse.move(
+    h.x + h.width / 2 + 455,
+    h.y + h.height / 2 + 255.9375,
+    { steps: 8 },
+  );
+  await tablet.mouse.up();
+  await expect
+    .poll(async () => (await pages(tablet))[0].imagePlacement?.width)
+    .toBeLessThan(310);
+  await expect(tablet.getByTestId("ink-status")).toHaveText(
+    "Saved to IndexedDB",
+  );
+  const p = (await pages(tablet))[0].imagePlacement,
+    box = (await tablet.getByTestId("surface").boundingBox())!;
+  const x = box.x + 15 + (p.x + p.width / 2) * 0.65,
+    y = box.y + 15 + (p.y + p.height / 2) * 0.65;
+  await tablet.mouse.move(x, y);
+  await tablet.mouse.down();
+  await tablet.mouse.move(x + (200 - p.x) * 0.65, y + (300 - p.y) * 0.65, {
+    steps: 8,
+  });
+  await tablet.mouse.up();
+  await expect
+    .poll(async () => Math.abs((await pages(tablet))[0].imagePlacement.x - 200))
+    .toBeLessThan(2);
+  await expect(tablet.getByTestId("ink-status")).toHaveText(
+    "Saved to IndexedDB",
+  );
+  const moved = (await pages(tablet))[0];
+  expect(moved.strokes).toEqual(original.strokes);
+  expect(moved.sha256).toBe(original.sha256);
+  expect(moved.imagePlacement.width / moved.imagePlacement.height).toBeCloseTo(
+    640 / 360,
+  );
+  await tablet.getByRole("button", { name: "Pen", exact: true }).click();
+  await expect(tablet.getByTestId("image-selection")).toBeHidden();
+  await stroke(tablet, 350); // Ink below the moved slide remains page-anchored.
+  expect((await pages(tablet))[0].imagePlacement).toEqual(moved.imagePlacement);
+  await tablet.reload();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  expect((await pages(tablet))[0].imagePlacement).toEqual(moved.imagePlacement);
+  expect((await pages(tablet))[0].strokes[0]).toEqual(original.strokes[0]);
+  const event = tablet.waitForEvent("download");
+  await tablet.getByRole("button", { name: "Export PDF", exact: true }).click();
+  const download = await event,
+    path = info.outputPath("image-placement.pdf");
+  await download.saveAs(path);
+  const { renderer, result } = await renderedPDF(context, await readFile(path));
+  expect(result[0].imagePaints).toBe(1);
+  const pixels = await renderer.evaluate(() => {
+    const ctx = document.querySelector("canvas")!.getContext("2d")!;
+    return {
+      old: [...ctx.getImageData(500, 100, 1, 1).data],
+      placed: [...ctx.getImageData(350, 380, 1, 1).data],
+    };
+  });
+  expect(pixels.old.slice(0, 3).every((n) => n >= 253)).toBe(true);
+  expect(pixels.placed.slice(0, 3).some((n) => n < 230)).toBe(true);
+  await renderer.close();
+});

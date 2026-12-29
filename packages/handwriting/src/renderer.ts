@@ -61,6 +61,21 @@ export class InkRenderer {
   ) {
     this.contexts = canvases.map((c) => c.getContext("2d")!);
   }
+  private imagePlacement?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  setImagePlacement(value: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) {
+    this.imagePlacement = value;
+    this.backgroundDirty = true;
+  }
   private background: "ruled" | "blank" = "ruled";
   setBackground(value: "ruled" | "blank") {
     if (this.background !== value) {
@@ -141,8 +156,6 @@ export class InkRenderer {
         g = this.geometry;
       ctx.fillStyle = "white";
       ctx.fillRect(0, 0, g.width, g.height);
-      if (this.image.complete && this.image.naturalWidth)
-        ctx.drawImage(this.image, 0, 0, g.width, g.imageHeight);
       ctx.strokeStyle = "#e1e6ed";
       ctx.lineWidth = 1;
       for (
@@ -154,6 +167,15 @@ export class InkRenderer {
         ctx.moveTo(30, y);
         ctx.lineTo(970, y);
         ctx.stroke();
+      }
+      if (this.image.complete && this.image.naturalWidth) {
+        const p = this.imagePlacement ?? {
+          x: 0,
+          y: 0,
+          width: g.width,
+          height: g.imageHeight,
+        };
+        ctx.drawImage(this.image, p.x, p.y, p.width, p.height);
       }
       this.backgroundDirty = false;
     }

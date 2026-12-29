@@ -12,10 +12,19 @@ import {
   type View,
 } from "@picknote/handwriting";
 import { InkRenderer, InkTimings } from "@picknote/handwriting/renderer";
-import { geometry, type Page } from "@picknote/notebook";
+import {
+  geometry,
+  defaultPlacement,
+  moveImage,
+  resizeImage,
+  type ImagePlacement,
+  type ImageCorner,
+  type Page,
+} from "@picknote/notebook";
 export function InkSurface({
   page,
   onSave,
+  onPlace,
   onBusy,
   onRendered,
   toolbar,
@@ -26,14 +35,17 @@ export function InkSurface({
   page: Page;
   onRendered: (id: string) => void;
   onSave: (id: string, strokes: Stroke[]) => Promise<void>;
+  onPlace: (id: string, placement: ImagePlacement) => Promise<void>;
   onBusy: (busy: boolean) => void;
 }) {
   const surface = useRef<HTMLDivElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
     committed = useRef<HTMLCanvasElement>(null),
     activeInk = useRef<HTMLCanvasElement>(null),
-    timingOutput = useRef<HTMLPreElement>(null);
+    timingOutput = useRef<HTMLPreElement>(null),
+    selection = useRef<HTMLDivElement>(null);
   const [timings] = useState(() => new InkTimings());
+  const [imageSaving, setImageSaving] = useState(false);
   const [tool, setTool] = useState("pen"),
     [color, setColor] = useState("#163d78"),
     [width, setWidth] = useState(4),
@@ -45,12 +57,16 @@ export function InkSurface({
       undo: () => {},
       redo: () => {},
       reset: () => {},
+      repaint: () => {},
+      placement: (_value: ImagePlacement) => {},
       background: (_value: "ruled" | "blank") => {},
     }),
     save = useRef(onSave),
+    place = useRef(onPlace),
     busy = useRef(onBusy),
     rendered = useRef(onRendered);
   save.current = onSave;
+  place.current = onPlace;
   busy.current = onBusy;
   rendered.current = onRendered;
   useEffect(() => {
@@ -69,6 +85,18 @@ export function InkSurface({
       );
     image.src = url;
     painter.setBackground(page.background ?? "ruled");
+    let placement = page.imagePlacement ?? defaultPlacement(page.metadata);
+    painter.setImagePlacement(placement);
+    let imageDrag:
+      | {
+          id: number;
+          x: number;
+          y: number;
+          original: ImagePlacement;
+          corner?: ImageCorner;
+        }
+      | undefined;
+    let placementSaving = false;
     let firstPaint = true,
       alive = true,
       dirty = true,
@@ -137,7 +165,8 @@ export function InkSurface({
       }
     }
     const flushForExport = async (): Promise<void> => {
-      if (pen !== undefined) throw Error("Finish the stroke before exporting");
+      if (pen !== undefined || imageDrag || placementSaving)
+        throw Error("Finish editing before exporting");
       clearTimeout(saveTimer);
       // A fresh Export click may retry a failed background save after storage is fixed.
       await pendingSave?.catch(() => {});
@@ -194,6 +223,14 @@ export function InkSurface({
       changed();
     }
     actions.current = {
+      repaint: () => requestPaint(),
+      placement: (value) => {
+        if (!imageDrag) {
+          placement = value;
+          painter.setImagePlacement(value);
+          requestPaint();
+        }
+      },
       background: (value) => {
         painter.setBackground(value);
         requestPaint();
@@ -253,6 +290,42 @@ export function InkSurface({
       requestPaint(true);
     }
     function down(e: PointerEvent) {
+      if (placementSaving || imageDrag) return;
+      if (
+        controls.current.tool === "image" &&
+        pen === undefined &&
+        !imageDrag &&
+        e.button === 0
+      ) {
+        const p = local(e),
+          w = toWorld(p.x, p.y, view);
+        const raw = (e.target as HTMLElement).closest<HTMLElement>(
+          "[data-image-corner]",
+        )?.dataset.imageCorner;
+        const corner = (
+          ["nw", "ne", "sw", "se"].includes(raw ?? "") ? raw : undefined
+        ) as ImageCorner | undefined;
+        if (
+          corner ||
+          (w.x >= placement.x &&
+            w.x <= placement.x + placement.width &&
+            w.y >= placement.y &&
+            w.y <= placement.y + placement.height)
+        ) {
+          e.preventDefault();
+          touches.clear();
+          imageDrag = {
+            id: e.pointerId,
+            x: w.x,
+            y: w.y,
+            original: { ...placement },
+            corner,
+          };
+          el.setPointerCapture(e.pointerId);
+          busy.current(true);
+          return;
+        }
+      }
       if (e.pointerType === "touch") {
         if (
           pen !== undefined ||
@@ -264,6 +337,7 @@ export function InkSurface({
         el.setPointerCapture(e.pointerId);
         return;
       }
+      if (controls.current.tool === "image") return;
       if (
         (controls.current.stylus && e.pointerType !== "pen") ||
         pen !== undefined ||
@@ -292,6 +366,25 @@ export function InkSurface({
       sample(e);
     }
     function move(e: PointerEvent) {
+      if (imageDrag?.id === e.pointerId) {
+        e.preventDefault();
+        const p = local(e),
+          w = toWorld(p.x, p.y, view),
+          d = imageDrag;
+        placement = d.corner
+          ? resizeImage(
+              d.original,
+              d.corner,
+              w.x - d.x,
+              w.y - d.y,
+              page.metadata,
+            )
+          : moveImage(d.original, w.x - d.x, w.y - d.y, page.metadata);
+        painter.setImagePlacement(placement);
+        requestPaint();
+        return;
+      }
+      if (imageDrag) return;
       if (touches.has(e.pointerId)) {
         if (pen !== undefined || performance.now() - lastPen < 350) {
           touches.delete(e.pointerId);
@@ -350,6 +443,37 @@ export function InkSurface({
       timings.add("pointerBatchMs", performance.now() - began);
     }
     function up(e: PointerEvent) {
+      if (imageDrag?.id === e.pointerId) {
+        move(e);
+        const original = imageDrag.original,
+          target = { ...placement };
+        imageDrag = undefined;
+        placementSaving = true;
+        setImageSaving(true);
+        setStatus("Saving image…");
+        void place
+          .current(page.id, target)
+          .then(
+            () => {
+              if (alive) setStatus("Saved to IndexedDB");
+            },
+            (error) => {
+              placement = original;
+              painter.setImagePlacement(original);
+              requestPaint();
+              if (alive)
+                setStatus(
+                  "Image save failed; position restored: " + String(error),
+                );
+            },
+          )
+          .finally(() => {
+            placementSaving = false;
+            if (alive) setImageSaving(false);
+            busy.current(false);
+          });
+        return;
+      }
       touches.delete(e.pointerId);
       if (e.pointerId === pen) {
         sample(e, true);
@@ -357,12 +481,19 @@ export function InkSurface({
       }
     }
     function cancel(e: PointerEvent) {
+      if (imageDrag?.id === e.pointerId) {
+        placement = imageDrag.original;
+        imageDrag = undefined;
+        painter.setImagePlacement(placement);
+        requestPaint();
+        busy.current(false);
+      }
       touches.delete(e.pointerId);
       if (e.pointerId === pen) end(true);
     }
     function wheel(e: WheelEvent) {
       e.preventDefault();
-      if (pen !== undefined) return;
+      if (pen !== undefined || imageDrag || placementSaving) return;
       const r = el.getBoundingClientRect();
       view = zoom(
         view,
@@ -374,6 +505,7 @@ export function InkSurface({
       requestPaint();
     }
     function blur() {
+      if (imageDrag) cancel({ pointerId: imageDrag.id } as PointerEvent);
       touches.clear();
       if (pen !== undefined) end(true);
     }
@@ -382,6 +514,12 @@ export function InkSurface({
       if (!alive || !dirty) return;
       const began = performance.now();
       painter.paint(view, history.strokes, current);
+      const box = selection.current!;
+      box.hidden = controls.current.tool !== "image";
+      box.style.left = view.x + placement.x * view.scale + "px";
+      box.style.top = view.y + placement.y * view.scale + "px";
+      box.style.width = placement.width * view.scale + "px";
+      box.style.height = placement.height * view.scale + "px";
       dirty = false;
       const ended = performance.now();
       timings.add("frameProcessingMs", ended - began);
@@ -446,13 +584,33 @@ export function InkSurface({
   useEffect(() => {
     actions.current.background(page.background ?? "ruled");
   }, [page.background]);
+  useEffect(() => {
+    actions.current.repaint();
+  }, [tool]);
+  useEffect(() => {
+    actions.current.placement(
+      page.imagePlacement ?? defaultPlacement(page.metadata),
+    );
+  }, [page.imagePlacement]);
   const tools = (
     <div className="ink-controls">
       <nav aria-label="Pen toolbar">
-        <button onClick={() => setTool("pen")} aria-pressed={tool === "pen"}>
+        <button
+          disabled={imageSaving}
+          onClick={() => setTool("pen")}
+          aria-pressed={tool === "pen"}
+        >
           Pen
         </button>
         <button
+          disabled={imageSaving}
+          onClick={() => setTool("image")}
+          aria-pressed={tool === "image"}
+        >
+          Select/Move image
+        </button>
+        <button
+          disabled={imageSaving}
           onClick={() => setTool("eraser")}
           aria-pressed={tool === "eraser"}
         >
@@ -490,6 +648,11 @@ export function InkSurface({
         <button onClick={() => actions.current.redo()}>Redo</button>
         <button onClick={() => actions.current.reset()}>Reset view</button>
       </nav>
+      {tool === "image" && (
+        <p className="image-help">
+          Drag the image or its corner handles. Ink stays fixed on the page.
+        </p>
+      )}
       <p data-testid="ink-status" aria-live="polite">
         {status}
       </p>
@@ -520,6 +683,21 @@ export function InkSurface({
         <canvas ref={canvas} aria-hidden="true" />
         <canvas ref={committed} aria-hidden="true" />
         <canvas ref={activeInk} aria-hidden="true" />
+        <div
+          ref={selection}
+          className="image-selection"
+          hidden
+          data-testid="image-selection"
+        >
+          {(["nw", "ne", "sw", "se"] as const).map((corner) => (
+            <button
+              key={corner}
+              type="button"
+              data-image-corner={corner}
+              aria-label={"Resize image " + corner}
+            />
+          ))}
+        </div>
       </div>
     </section>
   );

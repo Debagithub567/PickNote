@@ -1,3 +1,11 @@
+import { validatePlacement, type ImagePlacement } from "./placement";
+export {
+  defaultPlacement,
+  validatePlacement,
+  moveImage,
+  resizeImage,
+} from "./placement";
+export type { ImagePlacement, ImageCorner } from "./placement";
 import { z } from "zod";
 import { validate as validateInk, type Stroke } from "@picknote/handwriting";
 export const LIMITS = {
@@ -55,6 +63,7 @@ export type PageBackground = "ruled" | "blank";
 export const pageBackgroundSchema = z.enum(["ruled", "blank"]);
 export type Page = {
   background?: PageBackground;
+  imagePlacement?: ImagePlacement;
   id: string;
   image: Blob;
   metadata: CaptureMetadata;
@@ -110,6 +119,8 @@ export function validateNotebook(value: unknown): Notebook {
     )
       throw Error("Invalid notebook page");
     captureSchema.parse(p.metadata);
+    if (p.imagePlacement !== undefined)
+      validatePlacement(p.imagePlacement, p.metadata);
     if (p.metadata.imageBytes !== p.image.size)
       throw Error("Image byte count mismatch");
     validateInk({ version: 1, strokes: p.strokes });

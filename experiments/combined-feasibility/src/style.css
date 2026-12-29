@@ -239,3 +239,51 @@ a {
 .tablet-view select {
   min-height: 44px;
 }
+
+.image-selection {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px dashed #276ad0;
+  pointer-events: none;
+}
+.image-selection[hidden] {
+  display: none;
+}
+.image-selection button {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  min-width: 28px;
+  margin: 0;
+  padding: 0;
+  pointer-events: auto;
+  touch-action: none;
+  background: #fff;
+  border: 2px solid #276ad0;
+  border-radius: 4px;
+}
+.image-selection [data-image-corner="nw"] {
+  left: -14px;
+  top: -14px;
+  cursor: nwse-resize;
+}
+.image-selection [data-image-corner="ne"] {
+  right: -14px;
+  top: -14px;
+  cursor: nesw-resize;
+}
+.image-selection [data-image-corner="sw"] {
+  left: -14px;
+  bottom: -14px;
+  cursor: nesw-resize;
+}
+.image-selection [data-image-corner="se"] {
+  right: -14px;
+  bottom: -14px;
+  cursor: nwse-resize;
+}
+.image-help {
+  margin: 0;
+  font-size: 12px;
+}
