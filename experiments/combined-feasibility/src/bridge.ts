@@ -9,3 +9,13 @@ export const bridgeSchema = z.strictObject({
   encodingMs: z.number().finite().min(0).max(60000),
   sentAt: z.number().finite().min(0),
 });
+
+export const hostProbeSchema = z.strictObject({
+  type: z.literal("combined-host-probe"),
+  id: z.uuid(),
+});
+export const hostStatusSchema = z.strictObject({
+  type: z.literal("combined-host-status"),
+  id: z.uuid(),
+  ready: z.boolean(),
+});

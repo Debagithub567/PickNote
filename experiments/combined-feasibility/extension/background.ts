@@ -1,5 +1,5 @@
 import "../../S2-youtube-capture/src/background";
-import { bridgeSchema } from "../src/bridge";
+import { bridgeSchema, hostStatusSchema } from "../src/bridge";
 import { chromeAPI, hostOrigin, timeout } from "./api";
 let inflight = 0;
 chromeAPI.runtime.onMessage.addListener((raw, sender, reply) => {
@@ -53,14 +53,51 @@ chromeAPI.runtime.onMessage.addListener((raw, sender, reply) => {
         new URL(t.url).pathname === "/" &&
         !new URL(t.url).hash,
     );
-    if (matches.length !== 1 || matches[0].id === undefined)
+    if (matches.length > 16)
       throw Error(
-        "Open exactly one combined host tab at " +
+        "Too many PickNote host tabs; close unused host tabs and retry",
+      );
+    const ready = (
+      await Promise.all(
+        matches.map(async (tab) => {
+          if (tab.id === undefined) return;
+          try {
+            // Extension reloads invalidate old content scripts in existing host tabs.
+            await chromeAPI.scripting.executeScript({
+              target: { tabId: tab.id, frameIds: [0] },
+              files: ["host.js"],
+              world: "ISOLATED",
+            });
+            const id = crypto.randomUUID();
+            const result = hostStatusSchema.safeParse(
+              await timeout(
+                chromeAPI.tabs.sendMessage(tab.id, {
+                  type: "combined-host-probe",
+                  id,
+                }),
+                2000,
+              ),
+            );
+            if (result.success && result.data.id === id && result.data.ready)
+              return tab.id;
+          } catch {
+            // Closed, stale or inaccessible tabs cannot accept captures.
+          }
+        }),
+      )
+    ).filter((id): id is number => id !== undefined);
+    if (ready.length > 1)
+      throw Error(
+        "Multiple connected PickNote hosts; end the unused sessions or close their host tabs, then retry",
+      );
+    if (!ready.length)
+      throw Error(
+        "No connected PickNote host at " +
           hostOrigin +
-          "/ and pair the tablet",
+          "/. Open it in this browser profile, allow extension access, then pair/reconnect the tablet and retry",
       );
     const response = await timeout(
-      chromeAPI.tabs.sendMessage(matches[0].id, {
+      chromeAPI.tabs.sendMessage(ready[0], {
         ...parsed.data,
         type: "combined-deliver",
       }),

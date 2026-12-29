@@ -39,6 +39,13 @@ async function initialize() {
   const host = document.createElement("div");
   host.dataset.picknoteS2 = "";
   Object.assign(host.style, {
+    all: "initial",
+    display: "block",
+    background: "transparent",
+    margin: "0",
+    padding: "0",
+    border: "0",
+    minWidth: "0",
     position: "fixed",
     zIndex: "2147483647",
     width: "max-content",
@@ -47,8 +54,8 @@ async function initialize() {
   });
   const shadow = host.attachShadow({ mode: "open" });
   shadow.innerHTML = `<style>
-:host{font:13px system-ui;color:#183047;line-height:1.4}*{box-sizing:border-box}[hidden]{display:none!important}button,a{font:inherit;cursor:pointer;border:1px solid #8da8c2;background:#fff;color:#183047;border-radius:5px;padding:6px 9px;text-decoration:none}button:disabled{opacity:.6;cursor:wait}.head,.controls{display:flex;gap:4px;align-items:center}.head{background:#f6f9fc;border-radius:6px}.handle{touch-action:none;cursor:grab;user-select:none;padding:6px}.handle:active{cursor:grabbing}.brand,button.pick{background:#163d78;color:white;font-weight:bold}.controls{margin-top:4px}.feedback{display:block;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;background:#f6f9fc;border-radius:4px}.feedback:empty{display:none}.panel{background:#f6f9fc;border:1px solid #8da8c2;border-radius:6px;padding:8px;width:360px;max-width:100%;max-height:40vh;overflow:auto;margin-top:4px;box-shadow:0 4px 20px #0005}img{max-width:100%;height:auto;background:#ddd}pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}p{margin:6px 0}ul{padding-left:0;list-style:none}li{margin:5px 0}a{display:inline-block;margin:4px 4px 0 0}
-</style><div class="head"><button class="handle" aria-label="Move PickNote widget" title="Drag to move; arrow keys also move">⠿</button><button class="brand" aria-expanded="false" aria-controls="picknote-controls">PickNote</button></div><span class="feedback" role="status" aria-live="polite"></span><nav id="picknote-controls" class="controls" hidden><button class="pick">Pick frame</button><button class="toggle">History (0)</button></nav><section class="panel" hidden><strong>PickNote · capture history</strong><p class="limits">Temporary history: at most 20 images / 64 MiB encoded. Refresh clears captures; widget position is remembered.</p><div class="preview"></div><button class="clear">Clear history</button><ul></ul></section>`;
+:host{font:13px system-ui;color:#183047;line-height:1.4}*{box-sizing:border-box}[hidden]{display:none!important}button,a{font:inherit;cursor:pointer;border:1px solid #8da8c2;background:#fff;color:#183047;border-radius:5px;padding:6px 9px;text-decoration:none}button:disabled{opacity:.6;cursor:wait}.head,.controls{display:flex;gap:4px;align-items:center}.head{width:max-content;max-width:100%;background:transparent}.expand-indicator{margin-left:4px}.handle{touch-action:none;cursor:grab;user-select:none;padding:6px}.handle:active{cursor:grabbing}.brand,button.pick{background:#163d78;color:white;font-weight:bold}.controls{width:max-content;max-width:100%;margin-top:4px}.actions{display:flex;gap:4px}.feedback{max-width:260px;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#f6f9fc;border-radius:4px;margin-top:4px}.feedback summary{cursor:pointer;padding:3px 5px}.feedback p{padding:4px 6px;white-space:pre-wrap}.controls{display:block}.panel{background:#f6f9fc;border:1px solid #8da8c2;border-radius:6px;padding:8px;width:360px;max-width:100%;max-height:40vh;overflow:auto;margin-top:4px;box-shadow:0 4px 20px #0005}img{max-width:100%;height:auto;background:#ddd}pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}p{margin:6px 0}ul{padding-left:0;list-style:none}li{margin:5px 0}a{display:inline-block;margin:4px 4px 0 0}
+</style><div class="head"><button class="handle" aria-label="Move PickNote widget" title="Drag to move; arrow keys also move">⠿</button><button class="brand" aria-expanded="false" aria-controls="picknote-controls">PickNote<span class="expand-indicator" aria-hidden="true">▸</span></button></div><div id="picknote-controls" class="controls" hidden><nav class="actions"><button class="pick">Pick frame</button><button class="toggle">History (0)</button></nav><details class="feedback" hidden><summary><span class="feedback-summary"></span> · Details</summary><p role="status" aria-live="polite"></p></details></div><section class="panel" hidden><strong>PickNote · capture history</strong><p class="limits">Temporary history: at most 20 images / 64 MiB encoded. Refresh clears captures; widget position is remembered.</p><div class="preview"></div><button class="clear">Clear history</button><ul></ul></section>`;
   const widget = floatingWidget(host, shadow);
   const pick = shadow.querySelector<HTMLButtonElement>(".pick")!,
     toggle = shadow.querySelector<HTMLButtonElement>(".toggle")!,
@@ -77,6 +84,21 @@ async function initialize() {
   function report(message: string) {
     status.textContent = message;
     status.title = message;
+    shadow.querySelector<HTMLElement>(".feedback")!.hidden = false;
+    const summary = message.startsWith("Tablet delivery not confirmed")
+      ? "Delivery not confirmed"
+      : message.startsWith("Saved on tablet")
+        ? "Saved on tablet"
+        : message.includes("delivering to tablet")
+          ? "Sending to tablet…"
+          : message.startsWith("Captured ")
+            ? "Captured locally"
+            : message === "Temporary capture history cleared"
+              ? "History cleared"
+              : "Capture needs attention";
+    shadow.querySelector(".feedback-summary")!.textContent = summary;
+    shadow.querySelector<HTMLButtonElement>(".brand")!.title =
+      summary + " · Expand for details";
   }
   function label() {
     toggle.textContent = `History (${history.entries.length})`;
@@ -101,7 +123,11 @@ async function initialize() {
       const details = document.createElement("pre");
       details.className = "metadata";
       details.textContent = JSON.stringify(entry.metadata, null, 2);
-      preview.append(img, link, details);
+      const diagnostics = document.createElement("details"),
+        summary = document.createElement("summary");
+      summary.textContent = "Capture diagnostics";
+      diagnostics.append(summary, details);
+      preview.append(img, link, diagnostics);
     }
     for (const e of history.entries) {
       const li = document.createElement("li"),
@@ -223,7 +249,7 @@ async function initialize() {
     if (!allowed || !v) return;
     const parent = document.fullscreenElement ?? document.documentElement;
     if (host.parentElement !== parent) parent.append(host);
-    widget.sync(v);
+    widget.sync();
   }
   function encrypted(e: Event) {
     if (e.target instanceof HTMLVideoElement) encryptedVideos.add(e.target);

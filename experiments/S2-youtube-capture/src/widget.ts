@@ -1,4 +1,3 @@
-import { containRect } from "./model";
 const key = "picknote-widget-position-v1";
 type Position = { x: number; y: number };
 export function floatingWidget(host: HTMLElement, shadow: ShadowRoot) {
@@ -7,7 +6,6 @@ export function floatingWidget(host: HTMLElement, shadow: ShadowRoot) {
     controls = shadow.querySelector<HTMLElement>(".controls")!,
     panel = shadow.querySelector<HTMLElement>(".panel")!;
   let position: Position = { x: 0.03, y: 0.05 },
-    video: HTMLVideoElement | undefined,
     drag:
       | {
           id: number;
@@ -33,31 +31,23 @@ export function floatingWidget(host: HTMLElement, shadow: ShadowRoot) {
     /* Storage may be disabled; the widget still works. */
   }
   function bounds() {
-    if (!video) return;
-    const box = video.getBoundingClientRect(),
-      fit = getComputedStyle(video).objectFit;
-    const rect =
-      ["contain", "scale-down"].includes(fit) &&
-      video.videoWidth &&
-      video.videoHeight
-        ? containRect(box, video.videoWidth, video.videoHeight)
-        : box;
-    const left = Math.max(0, rect.x),
-      top = Math.max(0, rect.y),
-      right = Math.min(innerWidth, rect.x + rect.width),
-      bottom = Math.min(innerHeight, rect.y + rect.height);
+    const viewport = window.visualViewport;
     return {
-      left,
-      top,
-      width: Math.max(0, right - left),
-      height: Math.max(0, bottom - top),
+      left: viewport?.offsetLeft ?? 0,
+      top: viewport?.offsetTop ?? 0,
+      width: viewport?.width ?? innerWidth,
+      height: viewport?.height ?? innerHeight,
     };
   }
   function place() {
     const b = bounds();
     if (!b || !b.width || !b.height) return;
     // CSS zoom affects fixed-position coordinates too; DOMRects are viewport pixels.
-    const scale = host.getBoundingClientRect().width / host.offsetWidth || 1;
+    // offsetWidth rounds to whole pixels, which pushes edge placements outside
+    // the viewport when used to infer zoom on a fractional-width widget.
+    const cssWidth = parseFloat(getComputedStyle(host).width);
+    const scale =
+      (cssWidth > 0 ? host.getBoundingClientRect().width / cssWidth : 1) || 1;
     host.style.maxWidth = b.width / scale + "px";
     host.style.maxHeight = b.height / scale + "px";
     const size = host.getBoundingClientRect();
@@ -76,7 +66,13 @@ export function floatingWidget(host: HTMLElement, shadow: ShadowRoot) {
   brand.onclick = () => {
     controls.hidden = !controls.hidden;
     brand.setAttribute("aria-expanded", String(!controls.hidden));
-    if (controls.hidden) panel.hidden = true;
+    if (controls.hidden) {
+      panel.hidden = true;
+      shadow.querySelector<HTMLDetailsElement>(".feedback")!.open = false;
+    }
+    shadow.querySelector(".expand-indicator")!.textContent = controls.hidden
+      ? "▸"
+      : "▾";
     place();
   };
   const abort = new AbortController(),
@@ -145,7 +141,7 @@ export function floatingWidget(host: HTMLElement, shadow: ShadowRoot) {
   host.addEventListener(
     "click",
     (e) => {
-      if (performance.now() < suppressUntil) {
+      if (drag?.moved || performance.now() < suppressUntil) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
@@ -175,11 +171,10 @@ export function floatingWidget(host: HTMLElement, shadow: ShadowRoot) {
   );
   const observer = new ResizeObserver(place);
   observer.observe(host);
+  window.visualViewport?.addEventListener("resize", place, options);
+  window.visualViewport?.addEventListener("scroll", place, options);
   return {
-    sync(v: HTMLVideoElement) {
-      video = v;
-      place();
-    },
+    sync: place,
     dispose() {
       abort.abort();
       observer.disconnect();

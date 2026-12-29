@@ -13,7 +13,7 @@ import { exportPDF } from "@picknote/notebook/pdf";
 import { verifyImage } from "@picknote/notebook/delivery";
 import { CombinedSession } from "./session";
 import { InkSurface } from "./InkSurface";
-import { bridgeSchema } from "./bridge";
+import { bridgeSchema, hostProbeSchema } from "./bridge";
 import "./style.css";
 function App() {
   const joinParams = new URLSearchParams(location.hash.slice(1));
@@ -282,6 +282,20 @@ function App() {
       }
     };
     const onMessage = (e: MessageEvent) => {
+      if (!tablet && e.source === window && e.origin === location.origin) {
+        const probe = hostProbeSchema.safeParse(e.data);
+        if (probe.success) {
+          window.postMessage(
+            {
+              type: "combined-host-status",
+              id: probe.data.id,
+              ready: !!connection.current?.ready,
+            },
+            location.origin,
+          );
+          return;
+        }
+      }
       if (
         tablet ||
         e.source !== window ||
@@ -502,7 +516,7 @@ function App() {
             </a>
           )}
           <p>
-            Keep exactly one host tab open at https://localhost:5190/. Use the
+            Keep the paired host tab open at https://localhost:5190/. Use the
             combined extension's Pick frame button on YouTube.
           </p>
           <button
