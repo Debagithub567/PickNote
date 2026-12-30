@@ -19,6 +19,7 @@ import { exportPDF } from "@picknote/notebook/pdf";
 import { verifyImage } from "@picknote/notebook/delivery";
 import { CombinedSession } from "./session";
 import { InkSurface } from "./InkSurface";
+import { InkHistoryCache } from "@picknote/handwriting/history-cache";
 import { bridgeSchema, hostProbeSchema } from "./bridge";
 import "./style.css";
 function App() {
@@ -66,6 +67,7 @@ function App() {
     [],
   );
   const displayWaiters = useRef(new Map<string, () => void>());
+  const inkHistories = useRef(new InkHistoryCache());
   const connection = useRef<CombinedSession | undefined>(undefined),
     store = useRef<NotebookStore | undefined>(undefined),
     activeRef = useRef(""),
@@ -725,6 +727,7 @@ function App() {
             <InkSurface
               key={page.id}
               page={page}
+              history={inkHistories.current.get(page.id, page.strokes)}
               disabled={backupBusy}
               toolbar={toolbar}
               flushRef={flushInk}

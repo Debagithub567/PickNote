@@ -21,8 +21,26 @@ import {
   type ImageCorner,
   type Page,
 } from "@picknote/notebook";
+import {
+  selectStrokes,
+  selectionBounds,
+  contains,
+  moveSelection,
+  resizeSelection,
+  transformStrokes,
+  transformBounds,
+  pasteStrokes,
+  copyStrokes,
+  type XY,
+  type Transform,
+  type Corner,
+  type Bounds,
+} from "@picknote/handwriting/selection";
+// One bounded, private clipboard shared across page editor mounts in this tab.
+let inkClipboard: Stroke[] = [];
 export function InkSurface({
   page,
+  history,
   disabled = false,
   onSave,
   onPlace,
@@ -35,6 +53,7 @@ export function InkSurface({
   toolbar: HTMLElement | null;
   flushRef: { current: (() => Promise<void>) | undefined };
   page: Page;
+  history: History;
   onRendered: (id: string) => void;
   onSave: (id: string, strokes: Stroke[]) => Promise<void>;
   onPlace: (id: string, placement: ImagePlacement) => Promise<void>;
@@ -45,8 +64,14 @@ export function InkSurface({
     committed = useRef<HTMLCanvasElement>(null),
     activeInk = useRef<HTMLCanvasElement>(null),
     timingOutput = useRef<HTMLPreElement>(null),
-    selection = useRef<HTMLDivElement>(null);
+    selection = useRef<HTMLDivElement>(null),
+    inkSelection = useRef<HTMLDivElement>(null),
+    lassoOutline = useRef<SVGPolylineElement>(null);
   const [timings] = useState(() => new InkTimings());
+  const [selectedCount, setSelectedCount] = useState(0);
+  const [selectionHint, setSelectionHint] = useState("");
+  const [clipboardReady, setClipboardReady] = useState(inkClipboard.length > 0);
+  const [selecting, setSelecting] = useState(false);
   const [imageSaving, setImageSaving] = useState(false);
   const [tool, setTool] = useState("pen"),
     [color, setColor] = useState("#163d78"),
@@ -56,6 +81,8 @@ export function InkSurface({
   const controls = useRef({ tool, color, width, stylus, disabled });
   controls.current = { tool, color, width, stylus, disabled };
   const actions = useRef({
+      selection: (_operation: string) => {},
+      toolChanged: () => {},
       undo: () => {},
       redo: () => {},
       reset: () => {},
@@ -73,9 +100,7 @@ export function InkSurface({
   rendered.current = onRendered;
   useEffect(() => {
     const el = surface.current!,
-      cv = canvas.current!,
-      history = new History();
-    history.strokes = structuredClone(page.strokes);
+      cv = canvas.current!;
     const g = geometry(page.metadata),
       url = URL.createObjectURL(page.image),
       image = new Image(),
@@ -98,6 +123,137 @@ export function InkSurface({
           corner?: ImageCorner;
         }
       | undefined;
+    let lassoPrevious: number[] = [];
+    let selectedBox: Bounds | undefined;
+    let selected: number[] = [],
+      lasso: XY[] | undefined;
+    let inkDrag:
+      | {
+          x: number;
+          y: number;
+          corner?: Corner;
+          strokes: Stroke[];
+          rest: Stroke[];
+          transform: Transform;
+        }
+      | undefined;
+    const selectedStrokes = () => selected.map((i) => history.strokes[i]);
+    function selectionFrame(b: Bounds): Bounds {
+      // Keep taps and short strokes movable without overlapping corner targets.
+      const width = Math.max(b.width + 12 / view.scale, 48 / view.scale),
+        height = Math.max(b.height + 12 / view.scale, 48 / view.scale);
+      return {
+        x: b.x + (b.width - width) / 2,
+        y: b.y + (b.height - height) / 2,
+        width,
+        height,
+      };
+    }
+    function selectInk(indices: number[]) {
+      selected = indices;
+      selectedBox = indices.length
+        ? selectionBounds(selectedStrokes())
+        : undefined;
+      setSelectedCount(indices.length);
+      setSelectionHint("");
+      requestPaint();
+    }
+    function selectionOperation(operation: string) {
+      if (
+        pen !== undefined ||
+        imageDrag ||
+        placementSaving ||
+        controls.current.disabled
+      )
+        return;
+      try {
+        if (operation === "deselect") {
+          selectInk([]);
+          return;
+        }
+        if (operation === "copy" || operation === "cut") {
+          if (!selected.length) return;
+          inkClipboard = copyStrokes(selectedStrokes());
+          setClipboardReady(true);
+          if (operation === "copy") {
+            setSelectionHint("Copied · available on other pages");
+            return;
+          }
+        }
+        if (operation === "delete" || operation === "cut") {
+          if (!selected.length) return;
+          history.replace(
+            history.strokes.filter((_, i) => !selected.includes(i)),
+          );
+          selectInk([]);
+        } else if (operation === "paste" || operation === "duplicate") {
+          const source =
+            operation === "paste" ? inkClipboard : selectedStrokes();
+          if (!source.length) return;
+          const bounds = selectionBounds(source);
+          const target =
+            operation === "duplicate"
+              ? { x: bounds.x + 24, y: bounds.y + 24 }
+              : {
+                  x: Math.max(0, -view.x / view.scale) + 24,
+                  y: Math.max(0, -view.y / view.scale) + 24,
+                };
+          const added = pasteStrokes(source, g, target),
+            start = history.strokes.length;
+          history.replace([...history.strokes, ...added]);
+          selectInk(added.map((_, i) => start + i));
+        } else return;
+        changed();
+      } catch (error) {
+        setStatus("Selection unchanged: " + String(error));
+      }
+    }
+    function finishSelection(cancel = false) {
+      if (inkDrag) {
+        const t = inkDrag.transform;
+        if (
+          !cancel &&
+          (Math.abs(t.x) > 1e-7 ||
+            Math.abs(t.y) > 1e-7 ||
+            Math.abs(t.scale - 1) > 1e-7)
+        ) {
+          try {
+            const transformed = transformStrokes(inkDrag.strokes, t);
+            let index = 0;
+            history.replace(
+              history.strokes.map((s, i) =>
+                selected.includes(i) ? transformed[index++] : s,
+              ),
+            );
+            selectInk(selected);
+            changed();
+          } catch (error) {
+            setStatus("Selection unchanged: " + String(error));
+          }
+        }
+        inkDrag = undefined;
+        painter.invalidate();
+      } else if (lasso && !cancel) {
+        selectInk(selectStrokes(history.strokes, lasso));
+        setSelectionHint(
+          selected.length
+            ? `${selected.length} stroke${selected.length === 1 ? "" : "s"} selected`
+            : "No handwriting selected",
+        );
+      }
+      if (lasso && cancel) selectInk(lassoPrevious);
+      lassoPrevious = [];
+      lasso = undefined;
+      pen = undefined;
+      lastPen = performance.now();
+      setSelecting(false);
+      busy.current(false);
+      requestPaint();
+      if (savedRevision !== revision) {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => void flush(), 650);
+      }
+    }
     let placementSaving = false;
     let firstPaint = true,
       alive = true,
@@ -220,11 +376,24 @@ export function InkSurface({
       }
     }
     function edit(fn: () => void) {
-      if (pen !== undefined) return;
+      if (
+        pen !== undefined ||
+        imageDrag ||
+        placementSaving ||
+        controls.current.disabled
+      )
+        return;
+      selectInk([]);
       fn();
       changed();
     }
     actions.current = {
+      selection: selectionOperation,
+      toolChanged: () => {
+        if (lasso || inkDrag) finishSelection(true);
+        if (controls.current.tool !== "lasso") selectInk([]);
+        requestPaint();
+      },
       repaint: () => requestPaint(),
       placement: (value) => {
         if (!imageDrag) {
@@ -259,6 +428,34 @@ export function InkSurface({
     };
     function sample(e: PointerEvent, final = false, rect?: DOMRect) {
       const p = local(e, rect);
+      if (lasso || inkDrag) {
+        const w = toWorld(p.x, p.y, view);
+        if (inkDrag) {
+          const b = selectedBox!;
+          inkDrag.transform = inkDrag.corner
+            ? resizeSelection(
+                b,
+                inkDrag.corner,
+                w.x - inkDrag.x,
+                w.y - inkDrag.y,
+                g,
+                inkDrag.strokes,
+              )
+            : moveSelection(b, w.x - inkDrag.x, w.y - inkDrag.y, g);
+        } else if (
+          lasso &&
+          (final ||
+            Math.hypot(w.x - lasso.at(-1)!.x, w.y - lasso.at(-1)!.y) *
+              view.scale >=
+              2)
+        ) {
+          // Decimate long gestures rather than dropping the end of the boundary.
+          if (lasso.length >= 512) lasso = lasso.filter((_, i) => i % 2 === 0);
+          lasso.push({ x: w.x, y: w.y });
+        }
+        requestPaint(true);
+        return;
+      }
       const accepted = current
         ? input.push(
             {
@@ -354,7 +551,42 @@ export function InkSurface({
       timings.count("strokes");
       el.setPointerCapture(pen);
       busy.current(true);
-      if (controls.current.tool === "eraser" || e.button === 5) {
+      if (controls.current.tool === "lasso") {
+        const p = local(e),
+          w = toWorld(p.x, p.y, view);
+        const raw = (e.target as HTMLElement).closest<HTMLElement>(
+          "[data-ink-corner]",
+        )?.dataset.inkCorner;
+        const corner = (
+          ["nw", "ne", "sw", "se"].includes(raw ?? "") ? raw : undefined
+        ) as Corner | undefined;
+        const b = selectedBox ? selectionFrame(selectedBox) : undefined;
+        if (
+          b &&
+          (corner ||
+            contains(w, [
+              { x: b.x, y: b.y },
+              { x: b.x + b.width, y: b.y },
+              { x: b.x + b.width, y: b.y + b.height },
+              { x: b.x, y: b.y + b.height },
+            ]))
+        ) {
+          inkDrag = {
+            x: w.x,
+            y: w.y,
+            corner,
+            strokes: selectedStrokes(),
+            rest: history.strokes.filter((_, i) => !selected.includes(i)),
+            transform: { scale: 1, x: 0, y: 0 },
+          };
+          painter.invalidate();
+        } else {
+          lassoPrevious = selected;
+          selectInk([]);
+          lasso = [{ x: w.x, y: w.y }];
+        }
+        setSelecting(true);
+      } else if (controls.current.tool === "eraser" || e.button === 5) {
         history.beginGroup();
         const p = local(e);
         last = toWorld(p.x, p.y, view);
@@ -479,7 +711,8 @@ export function InkSurface({
       touches.delete(e.pointerId);
       if (e.pointerId === pen) {
         sample(e, true);
-        end();
+        if (lasso || inkDrag) finishSelection();
+        else end();
       }
     }
     function cancel(e: PointerEvent) {
@@ -491,7 +724,10 @@ export function InkSurface({
         busy.current(false);
       }
       touches.delete(e.pointerId);
-      if (e.pointerId === pen) end(true);
+      if (e.pointerId === pen) {
+        if (lasso || inkDrag) finishSelection(true);
+        else end(true);
+      }
     }
     function wheel(e: WheelEvent) {
       e.preventDefault();
@@ -509,13 +745,41 @@ export function InkSurface({
     function blur() {
       if (imageDrag) cancel({ pointerId: imageDrag.id } as PointerEvent);
       touches.clear();
-      if (pen !== undefined) end(true);
+      if (pen !== undefined) {
+        if (lasso || inkDrag) finishSelection(true);
+        else end(true);
+      }
     }
     function frame(timestamp: number) {
       raf = 0;
       if (!alive || !dirty) return;
       const began = performance.now();
-      painter.paint(view, history.strokes, current);
+      painter.paint(view, inkDrag ? inkDrag.rest : history.strokes, current);
+      if (inkDrag)
+        painter.previewSelection(view, inkDrag.strokes, inkDrag.transform);
+      const inkBox = inkSelection.current!;
+      inkBox.hidden = controls.current.tool !== "lasso" || !selected.length;
+      if (selected.length) {
+        const bounds = selectedBox!;
+        const b = selectionFrame(
+          inkDrag ? transformBounds(bounds, inkDrag.transform) : bounds,
+        );
+        inkBox.style.left = view.x + b.x * view.scale + "px";
+        inkBox.style.top = view.y + b.y * view.scale + "px";
+        inkBox.style.width = b.width * view.scale + "px";
+        inkBox.style.height = b.height * view.scale + "px";
+      }
+      lassoOutline.current!.setAttribute(
+        "points",
+        lasso
+          ? [...lasso, lasso[0]]
+              .map(
+                (p) =>
+                  `${view.x + p.x * view.scale},${view.y + p.y * view.scale}`,
+              )
+              .join(" ")
+          : "",
+      );
       const box = selection.current!;
       box.hidden = controls.current.tool !== "image";
       box.style.left = view.x + placement.x * view.scale + "px";
@@ -587,7 +851,7 @@ export function InkSurface({
     actions.current.background(page.background ?? "ruled");
   }, [page.background]);
   useEffect(() => {
-    actions.current.repaint();
+    actions.current.toolChanged();
   }, [tool]);
   useEffect(() => {
     actions.current.placement(
@@ -598,21 +862,28 @@ export function InkSurface({
     <div className="ink-controls">
       <nav aria-label="Pen toolbar">
         <button
-          disabled={imageSaving}
+          disabled={imageSaving || selecting}
           onClick={() => setTool("pen")}
           aria-pressed={tool === "pen"}
         >
           Pen
         </button>
         <button
-          disabled={imageSaving}
+          disabled={imageSaving || selecting}
           onClick={() => setTool("image")}
           aria-pressed={tool === "image"}
         >
           Select/Move image
         </button>
         <button
-          disabled={imageSaving}
+          disabled={imageSaving || selecting}
+          onClick={() => setTool("lasso")}
+          aria-pressed={tool === "lasso"}
+        >
+          Lasso
+        </button>
+        <button
+          disabled={imageSaving || selecting}
           onClick={() => setTool("eraser")}
           aria-pressed={tool === "eraser"}
         >
@@ -650,6 +921,39 @@ export function InkSurface({
         <button onClick={() => actions.current.redo()}>Redo</button>
         <button onClick={() => actions.current.reset()}>Reset view</button>
       </nav>
+      {tool === "lasso" && (
+        <div
+          className="lasso-controls"
+          role="group"
+          aria-label="Handwriting selection"
+        >
+          <span role="status" data-testid="selection-count">
+            {selectedCount} selected
+          </span>
+          {["copy", "cut", "paste", "duplicate", "delete", "deselect"].map(
+            (operation) => (
+              <button
+                key={operation}
+                disabled={
+                  selecting ||
+                  disabled ||
+                  (operation === "paste" ? !clipboardReady : !selectedCount)
+                }
+                onClick={() => actions.current.selection(operation)}
+              >
+                {operation[0].toUpperCase() + operation.slice(1)}
+              </button>
+            ),
+          )}
+          <span className="image-help" aria-live="polite">
+            {selectionHint}
+          </span>
+          <span className="image-help">
+            Circle ink, then drag inside the box or resize with a corner. Copy
+            stays available across pages in this tab.
+          </span>
+        </div>
+      )}
       {tool === "image" && (
         <p className="image-help">
           Drag the image or its corner handles. Ink stays fixed on the page.
@@ -685,6 +989,25 @@ export function InkSurface({
         <canvas ref={canvas} aria-hidden="true" />
         <canvas ref={committed} aria-hidden="true" />
         <canvas ref={activeInk} aria-hidden="true" />
+        <svg className="lasso-outline" aria-hidden="true">
+          <polyline ref={lassoOutline} />
+        </svg>
+        <div
+          ref={inkSelection}
+          className="image-selection ink-selection"
+          hidden
+          data-testid="ink-selection"
+        >
+          {(["nw", "ne", "sw", "se"] as const).map((corner) => (
+            <button
+              key={corner}
+              type="button"
+              data-image-corner={corner}
+              data-ink-corner={corner}
+              aria-label={"Resize handwriting " + corner}
+            />
+          ))}
+        </div>
         <div
           ref={selection}
           className="image-selection"

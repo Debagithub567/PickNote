@@ -7,6 +7,8 @@
     ".": "./src/index.ts",
     "./storage": "./src/storage.ts",
     "./renderer": "./src/renderer.ts",
-    "./curves": "./src/curves.ts"
+    "./curves": "./src/curves.ts",
+    "./selection": "./src/selection.ts",
+    "./history-cache": "./src/history-cache.ts"
   }
 }

@@ -103,6 +103,14 @@ export class History {
   strokes: Stroke[] = [];
   private past: Stroke[][] = [];
   private future: Stroke[][] = [];
+  constructor(private readonly onChange?: () => void) {}
+  get retainedSteps() {
+    return this.past.length + this.future.length;
+  }
+  discardOldestStep() {
+    if (this.past.length) this.past.shift();
+    else this.future.shift();
+  }
   private grouped = false;
   private groupSaved = false;
   beginGroup() {
@@ -122,6 +130,7 @@ export class History {
     }
     this.strokes = next;
     this.future = [];
+    this.onChange?.();
   }
   add(s: Stroke) {
     this.replace([...this.strokes, s]);
@@ -134,6 +143,7 @@ export class History {
     if (s) {
       this.future.push(this.strokes);
       this.strokes = s;
+      this.onChange?.();
     }
   }
   redo() {
@@ -141,6 +151,7 @@ export class History {
     if (s) {
       this.past.push(this.strokes);
       this.strokes = s;
+      this.onChange?.();
     }
   }
   erase(a: Point, b: Point, r: number) {

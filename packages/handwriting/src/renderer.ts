@@ -192,6 +192,18 @@ export class InkRenderer {
     }
     this.active(v, stroke);
   }
+  previewSelection(
+    v: View,
+    strokes: Stroke[],
+    t: { scale: number; x: number; y: number },
+  ) {
+    this.clear(2);
+    this.transform(2, v);
+    const ctx = this.contexts[2];
+    ctx.translate(t.x, t.y);
+    ctx.scale(t.scale, t.scale);
+    for (const stroke of strokes) drawStroke(ctx, stroke);
+  }
   commit(v: View, strokes: Stroke[], stroke: Stroke) {
     if (this.inkDirty || this.backgroundDirty) {
       this.paint(v, strokes);

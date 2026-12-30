@@ -287,3 +287,28 @@ a {
   margin: 0;
   font-size: 12px;
 }
+
+.lasso-outline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.lasso-outline polyline {
+  fill: #276ad012;
+  stroke: #276ad0;
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  stroke-linejoin: round;
+}
+.lasso-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.lasso-controls button {
+  padding: 5px 9px;
+}
