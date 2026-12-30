@@ -1,5 +1,17 @@
 # S0 feasibility test results
 
+## Reset Notebook follow-up — 2026-12-30
+
+The user approves **13/13 lasso physical tests**. Reset Notebook adds explicit counted confirmation, export failure protection, atomic notebook-only deletion and persisted capture-generation barriers over the existing WebRTC control channel, preserving settings and pairing. No S0 signaling/image-transport change. Final unit **100/100**, combined Chromium **29/29**, focused Brave reset/lasso **5/5**, real server restart/reset persistence **1/1**, typecheck and root build **PASS**. [Full results and final startup evidence](COMBINED-TEST-RESULTS.md); [reset limitations and physical retest](../RESET-NOTEBOOK.md). Reset and existing deferred hardware/network checks remain pending. No S3, commit or push.
+
+## Lasso physical approval — 2026-12-30
+
+The user reports **all 13 lasso physical acceptance tests passed**. Lasso selection/editing and the previously approved notebook functionality are now the baseline to preserve. Device/browser versions and measured latency were not supplied; no extra hardware matrix result is inferred. Reset Notebook is separately authorized and awaits physical approval. No S3, commit or push.
+
+## Combined handwriting lasso — 2026-12-30
+
+No S0 protocol/connectivity change. The authorized combined editor adds whole-stroke geometric lasso selection, bounded move/resize/copy/cut/paste/duplicate/delete and per-page undo/redo across navigation, preserving existing storage/PDF compatibility. Final unit tests **97/97**, standalone S1 browser checks **7/7**, full combined Chromium **26/26**, final Brave lasso **2/2**, typecheck and root build **PASS**. [Complete actual browser results and HTTPS startup evidence](COMBINED-TEST-RESULTS.md); [implementation, limits and Samsung physical retest](../LASSO-SELECTION.md). Lasso hardware quality and previously deferred S0 hardware checks remain pending. No S3, storage deletion, commit, push or public deployment.
+
 ## Personal-use checkpoint — 2026-12-29
 
 User-reported **10/10 latest physical acceptance tests PASS**, including updated S Pen handwriting and Ruled/Blank backgrounds. Minor handwriting refinement deferred. Preserve the approved baseline; new explicit image move/resize mode awaits physical approval and never moves page-anchored ink. Mac command launchers and safe editable backup/recovery are added. Focused **27/27 unit, 5/5 Chromium, 3/3 Brave PASS**, typecheck/build and concurrent-start/stop smoke PASS. No full suite, storage deletion, S3, cross-network support or public deployment. See [checkpoint evidence and limitations](COMBINED-TEST-RESULTS.md) and [daily workflow](../DAILY-USE.md). Existing extended hardware checks remain deferred.

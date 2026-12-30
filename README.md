@@ -1,5 +1,7 @@
 # PickNote — feasibility experiments
 
+New [handwriting lasso selection](docs/LASSO-SELECTION.md) passed all **13/13 user-reported physical acceptance tests** on 2026-12-30. [Reset Notebook](docs/RESET-NOTEBOOK.md) is a separate change awaiting physical approval. Existing saved notebooks use the same storage format.
+
 Daily personal use: double-click **Start PickNote.command**, pair from the laptop QR, and wait for **Saved** before double-clicking **Stop PickNote.command**. [Daily workflow, editable backup and LAN-origin recovery](docs/DAILY-USE.md). All 10 latest physical tests, including handwriting and Ruled/Blank paper, were approved by the user on 2026-12-29; minor handwriting refinement is deferred. [New image placement](docs/IMAGE-PLACEMENT.md) awaits separate physical approval. No S3/public deployment.
 
 Current scope: preserved S0 connectivity, S1 handwriting, S2 YouTube capture, and the authorized combined feasibility experiment. On 2026-12-27 the user reported all 11 combined physical retests passed on MacBook Brave and Samsung, including multiple captures, navigation, handwriting, refresh recovery and PDF download. A movable widget and handwriting responsiveness refinements are authorized before S3; extended reliability remains unverified and S3 remains unstarted. See [current results](docs/milestones/COMBINED-TEST-RESULTS.md).

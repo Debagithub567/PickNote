@@ -1,5 +1,47 @@
 # Combined feasibility test results
 
+## Reset Notebook — 2026-12-30
+
+Implemented as a separate change above the user-approved 13/13 lasso baseline. [Behavior, storage/queue barriers, limits and physical retest](../RESET-NOTEBOOK.md). Toolbar reset requires a native modal confirmation with the settled page count and Export PDF & Reset / Reset Without Exporting / Cancel. Export/save failure prevents deletion; an aborted reset transaction preserves pages. Successful reset atomically replaces the default IndexedDB notebook and clears all page/image/ink/placement data, selections, clipboard, bounded histories and notices. Settings and the live paired connection remain intact; the next capture becomes Page 1.
+
+Persisted capture generations, initial channel synchronization, a reset acknowledgement, host queue generation snapshots and same-laptop timestamp barriers reject stale saves, descriptors, queued captures and old extension payloads. Partial descriptors are invalidated; no image bytes use signaling. Normal reconnect still reads notes. The existing signaling server's in-memory pairing sessions require fresh pairing after an actual server restart; reset itself does not.
+
+Validation:
+
+- `pnpm test`: **100/100 PASS**, 20 files, including new validated state/acknowledgement checks and bounded outstanding-wait cleanup.
+- `pnpm typecheck`, root `pnpm build`, changed-file formatting and `git diff --check`: **PASS**. Existing bundle-size advisory remains (combined JS 844.75 kB / 307.26 kB gzip).
+- `pnpm test:combined:browser`: **29/29 PASS (1.8m)**. Includes all approved lasso/ink/image/paper/backup/PDF regressions and three new reset cases: multi-page count and cancel; export failure and failed book-write rollback; real rendered PDF before reset; unchanged settings/connected peers; empty editor, cleared clipboard/history/placement; subsequent capture Page 1; held host queue and stale payload rejection; refresh and ordinary reconnection; serialized pending saves/captures and persisted epoch with stale save/replay rejection after reopening storage.
+- `env COMBINED_RESTART_TEST=1 pnpm exec playwright test --config playwright.combined.config.ts -g 'reset without export'`: **1/1 PASS (6.4s)** with an actual local server stop/start and the existing fresh-pairing procedure. Deleted pages stay absent; fresh capture/ink persists through another normal refresh.
+
+- `env COMBINED_BROWSER=brave pnpm exec playwright test --config playwright.combined.config.ts -g 'reset|lasso'`: **5/5 PASS (39.3s)**, including all three reset cases and the two approved lasso regression workflows. The stale-save store probe explicitly targets the deleted page ID on this final run.
+- Rebuilt app restarted with the existing `personal-launcher.ts` on **https://localhost:5190/** and **https://192.168.1.34:5190/**. Both certificate-validating `/api/config` checks passed using the existing CA. The production asset `/assets/index-DHjtrbg3.js` contains both Reset Notebook and lasso. The server remains running for physical testing; health checks did not access/reset any personal notebook data.
+
+Initial focused reset run exposed a first-capture/reconnect race before generation synchronization. Added immediate state exchange, bounded waits and reset acknowledgement; the corrected focused run passed **3/3 (10.0s)** and the final full run above passed. A subsequent stale-rejection assertion was updated to accept the more specific reset-barrier message. No earlier failed run is counted as a pass. Final Brave and HTTPS startup results are recorded above.
+
+PDF success means generation and download request succeeded; browser APIs do not prove disk completion. The explicit PDF download fallback survives Export PDF & Reset. Reset physical acceptance remains pending; desktop automation makes no new Samsung compatibility claim. No S3, redesign, new dependency, commit or push.
+
+## Lasso physical approval — 2026-12-30
+
+The user reports **all 13 lasso physical acceptance tests passed**. Lasso selection/editing and the previously approved notebook functionality are now the baseline to preserve. Device/browser versions and measured latency were not supplied; no extra hardware matrix result is inferred. Reset Notebook is separately authorized and awaits physical approval. No S3, commit or push.
+
+## Handwriting lasso — 2026-12-30
+
+Implemented within the authorized combined experiment; Samsung physical acceptance pending. [Implementation, limits and exact physical retest](../LASSO-SELECTION.md). Dedicated lasso mode uses pressure-sensitive rendered geometry, whole-stroke selection, isolated previews, proportional corner resize, move, copy/cut/paste across pages, duplicate/delete/deselect and the existing save/PDF model. Tiny selections have a padded 48 CSS-pixel minimum box. Per-page undo/redo survives navigation, bounded to 30 shared past/future steps across up to 40 cached pages. No notebook migration, new dependency, connectivity change, S3, commit or push.
+
+Final-code validation:
+
+- `pnpm test`: **97/97 PASS**, 20 files, including **16 new selection tests and 3 history-cache tests**. Cases cover crossing/contained/partial strokes, concave/irregular boundaries, rendered curves/caps, dots, colour/pressure/width/relative geometry, clamping, proportional anchors, invalid input, immutable copies, all editing operations, independent cross-page undo/redo and shared history bounds.
+- `pnpm typecheck`, root `pnpm build`, formatting and `git diff --check`: **PASS**. Builds include independent S0/S1/S2 and combined app/extension. Existing combined chunk-size advisory remains (838.68 kB minified / 305.63 kB gzip); no unrelated bundle work was added.
+- `pnpm test:combined:browser`: **26/26 PASS (1.6m)** on the final application code. Includes full existing regressions for handwriting, image move/resize, Ruled/Blank backgrounds, delivery during writing, capture navigation, atomic storage failures, backup recovery and rendered/offline PDF. New lasso cases cover immutable preview storage, incoming capture during selection movement, move/resize, copy/cut/paste/duplicate/delete, undo/redo on both pages after navigation, refresh, actual transformed PDF pixels, DPR 2 zoom/pan, stylus-only/palm rejection, cancellation, and selecting/moving/undoing an individual dot.
+- `pnpm test:s1:browser`: **7/7 PASS (14.7s)** after the final shared-history change; pressure/history/eraser, input modes, palm/two-finger navigation, offline recovery, invalid storage and 1,000-stroke workload.
+
+- `env COMBINED_BROWSER=brave pnpm exec playwright test --config playwright.combined.config.ts -g 'lasso'`: **2/2 PASS (29.6s)** on the final code, including cross-page undo/redo, transformed PDF pixels, cancelled gestures and tiny-stroke movement. The full Brave suite was not run in this task.
+- Rebuilt with `pnpm build` and relaunched using the existing `personal-launcher.ts` (`stop` before final testing, `start` after). The final app remains running at **https://localhost:5190/** and the existing **https://192.168.1.34:5190/** tablet origin. Read-only HTTPS smoke checks to both `/api/config` endpoints passed with the existing CA and normal certificate validation; the served production lasso asset is `/assets/index-Ctk0wn4n.js`. The smoke did not create a pairing session or read/write notebook data.
+
+Earlier runs and corrections: initial sandbox unit invocation failed 8 listener tests with `EPERM`; all passed with local socket access. First full combined Chromium run passed 25/26: a stale test clicked the disabled host retry button after baseline ready-host discovery rejected an unpaired capture before the notebook host received it. Updated only that test to pair and capture again; the scenario passes in the final full run. Initial tiny-stroke Brave run passed 4/5 but read the box before its animation-frame paint; the test now waits for visibility. The subsequent focused Brave run passed 5/5 (39.2s), and Chromium lasso passed 2/2 (24.4s), before the final history-cache addition. Final Brave and startup evidence are recorded above.
+
+No new physical pass is inferred. Existing 2026-12-29 acceptance remains the approved baseline; lasso and the previously separate image-placement changes require Samsung testing. Clipboard and undo are tab-session state and reset on refresh; saved strokes remain ordinary version-1 notebook data. Maximum-size selection performance on Samsung and existing extended hardware/network checks remain unverified.
+
 ## Personal-use checkpoint — 2026-12-29
 
 The user approved all 10 latest physical tests, including handwriting and Ruled/Blank paper. Minor handwriting refinement is deferred. The approved baseline is committed separately from **new image placement, which awaits physical approval**. No S3, cross-network feature or public deployment.
