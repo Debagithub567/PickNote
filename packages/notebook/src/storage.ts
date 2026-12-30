@@ -99,6 +99,7 @@ export class NotebookStore {
   add(descriptor: Descriptor, image: Blob) {
     return this.enqueue(async () => {
       descriptorSchema.parse(descriptor);
+      this.acceptCapture(descriptor);
       const old = this.notebook.pages.find((p) => p.id === descriptor.id);
       if (old) {
         if (
@@ -127,6 +128,32 @@ export class NotebookStore {
         page,
       );
       return { page, duplicate: false };
+    });
+  }
+  acceptCapture(descriptor: Descriptor) {
+    if (descriptor.epoch !== this.notebook.captureEpoch)
+      throw Error("Capture belongs to a previous notebook; capture again");
+  }
+  reset() {
+    return this.enqueue(async () => {
+      const next = { ...blankNotebook(), captureEpoch: crypto.randomUUID() };
+      validateNotebook(next);
+      await new Promise<void>((resolve, reject) => {
+        const tx = this.db.transaction(["books", "pages"], "readwrite");
+        tx.oncomplete = () => resolve();
+        tx.onabort = () =>
+          reject(tx.error ?? Error("Reset aborted; notebook preserved"));
+        tx.onerror = () => reject(tx.error);
+        try {
+          const { pages, ...book } = next;
+          tx.objectStore("pages").clear();
+          tx.objectStore("books").put({ ...book, order: [] }, "default");
+        } catch (error) {
+          tx.abort();
+          reject(error);
+        }
+      });
+      this.notebook = next;
     });
   }
   saveInk(id: string, strokes: Stroke[]) {
@@ -183,7 +210,10 @@ export class NotebookStore {
   }
   restoreBackup(incoming: Notebook) {
     return this.enqueue(async () => {
-      const next = mergeBackup(this.notebook, incoming);
+      const next = {
+        ...mergeBackup(this.notebook, incoming),
+        captureEpoch: this.notebook.captureEpoch,
+      };
       await new Promise<void>((resolve, reject) => {
         const tx = this.db.transaction(["books", "pages"], "readwrite"),
           { pages, ...book } = next;

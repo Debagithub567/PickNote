@@ -18,7 +18,7 @@ import { NotebookStore } from "@picknote/notebook/storage";
 import { exportPDF } from "@picknote/notebook/pdf";
 import { verifyImage } from "@picknote/notebook/delivery";
 import { CombinedSession } from "./session";
-import { InkSurface } from "./InkSurface";
+import { InkSurface, clearInkClipboard } from "./InkSurface";
 import { InkHistoryCache } from "@picknote/handwriting/history-cache";
 import { bridgeSchema, hostProbeSchema } from "./bridge";
 import "./style.css";
@@ -55,6 +55,18 @@ function App() {
       pages: number;
       revision: string;
     }>();
+  const [resetCount, setResetCount] = useState<number>();
+  const [resetWorking, setResetWorking] = useState(false);
+  const [resetError, setResetError] = useState("");
+  const resetDialog = useRef<HTMLDialogElement>(null);
+  const resettingRef = useRef(false);
+  const remoteEpoch = useRef<string | undefined>(undefined);
+  const epochStartedAt = useRef(0);
+  const epochInitialized = useRef(false);
+  useEffect(() => {
+    if (resetCount !== undefined && !resetDialog.current?.open)
+      resetDialog.current?.showModal();
+  }, [resetCount]);
   const flushInk = useRef<(() => Promise<void>) | undefined>(undefined),
     latestId = useRef(""),
     pdfURL = useRef(""),
@@ -76,7 +88,7 @@ function App() {
     retry = useRef<() => Promise<void>>(async () => {});
   const log = (s: string) => setLogs((old) => [s, ...old].slice(0, 80));
   const select = (id: string) => {
-    if (writingRef.current) return;
+    if (writingRef.current || resettingRef.current) return;
     activeRef.current = id;
     setActive(id);
     if (id === latestId.current) setNewSlides(0);
@@ -88,6 +100,11 @@ function App() {
       if (alive) render((n) => n + 1);
     };
     const known = (d: Descriptor) => {
+      if (resettingRef.current)
+        throw Error(
+          "Notebook reset confirmation is open; capture again afterward",
+        );
+      store.current?.acceptCapture(d);
       const p = store.current?.notebook.pages.find((p) => p.id === d.id);
       if (!p) return false;
       if (
@@ -99,6 +116,10 @@ function App() {
     };
     async function receive(blob: Blob, d: Descriptor, m: TransferMetrics) {
       if (!store.current) throw Error("Tablet storage is not ready");
+      if (resettingRef.current)
+        throw Error("Notebook reset in progress; capture again afterward");
+      const epoch = store.current.notebook.captureEpoch;
+      store.current.acceptCapture(d);
       const start = performance.now(),
         decodeStart = performance.now(),
         bitmap = await createImageBitmap(blob),
@@ -111,10 +132,14 @@ function App() {
         throw Error("Decoded dimensions do not match");
       }
       bitmap.close();
+      if (resettingRef.current || epoch !== store.current.notebook.captureEpoch)
+        throw Error("Notebook changed during capture; capture again");
       const creationStart = performance.now(),
         result = await store.current.add(d, blob),
         pageCreationMs = performance.now() - creationStart;
       if (!alive) throw Error("Tablet page closed before confirmation");
+      if (resettingRef.current || epoch !== store.current.notebook.captureEpoch)
+        throw Error("Notebook changed during capture; capture again");
       const displayDeferred = Number(
         !!activeRef.current && activeRef.current !== result.page.id,
       );
@@ -174,7 +199,31 @@ function App() {
         log("Local notebook ready; starting signaling");
       }
       if (!alive) return;
-      const c = new CombinedSession(tablet, update, log, receive, known);
+      const c = new CombinedSession(
+        tablet,
+        update,
+        log,
+        receive,
+        known,
+        tablet
+          ? {
+              current: () => store.current?.notebook.captureEpoch,
+            }
+          : {
+              received: (epoch) => {
+                if (epoch !== remoteEpoch.current) {
+                  remoteEpoch.current = epoch;
+                  // This clock and capture metadata both originate on this laptop.
+                  epochStartedAt.current = epochInitialized.current
+                    ? Date.now()
+                    : c.channelOpenedAt;
+                  lastFailed.current = undefined;
+                  update();
+                }
+                epochInitialized.current = true;
+              },
+            },
+      );
       connection.current = c;
       setStatus(
         tablet
@@ -267,6 +316,8 @@ function App() {
     let queue = Promise.resolve(),
       queued = 0;
     async function deliver(blob: Blob, d: Descriptor) {
+      if (d.epoch !== remoteEpoch.current)
+        throw Error("Notebook was reset; capture again");
       const c = connection.current;
       if (!c?.ready || !c.delivery)
         throw Error(
@@ -339,10 +390,21 @@ function App() {
         reply({ ok: false, error: "Host capture queue full; wait then retry" });
         return;
       }
+      const enqueuedEpoch = remoteEpoch.current;
+      const epochKnown = !!connection.current?.delivery?.hasNotebookState;
       queued++;
       queue = queue.then(async () => {
         let blob: Blob | undefined, d: Descriptor | undefined;
         try {
+          await connection.current?.delivery?.waitNotebookState();
+          const captureEpoch = epochKnown ? enqueuedEpoch : remoteEpoch.current;
+          if (captureEpoch !== remoteEpoch.current)
+            throw Error("Notebook was reset; capture again");
+          if (
+            captureEpoch &&
+            Date.parse(raw.metadata.capturedAt) <= epochStartedAt.current
+          )
+            throw Error("Capture predates notebook reset; capture again");
           if (performance.now() - received > 18000)
             throw Error("Queued capture expired; capture again");
           const decodedBlob = await fetch(raw.image).then((r) => r.blob());
@@ -350,6 +412,7 @@ function App() {
           d = descriptorSchema.parse({
             version: 1,
             kind: "capture",
+            epoch: captureEpoch,
             id: raw.id,
             metadata: raw.metadata,
             sha256: await sha256(
@@ -382,7 +445,8 @@ function App() {
           }));
           reply({ ok: true, totalMs });
         } catch (e) {
-          if (blob && d) lastFailed.current = { blob, d };
+          if (blob && d && d.epoch === remoteEpoch.current)
+            lastFailed.current = { blob, d };
           setStatus("Delivery not confirmed: " + String(e));
           update();
           reply({
@@ -534,12 +598,99 @@ function App() {
         pdfGenerationMs: result.generationMs,
         pdfBytes: result.bytes.length,
       }));
+      return true;
     } catch (e) {
       setExportStatus(
         `Export failed: ${e instanceof Error ? e.message : String(e)} Finish the stroke, check Saved status, and tap Export PDF to retry.`,
       );
+      return false;
     } finally {
       setExporting(false);
+    }
+  }
+  async function openReset() {
+    if (
+      !store.current ||
+      writingRef.current ||
+      backupBusy ||
+      exporting ||
+      backgroundSaving ||
+      resettingRef.current
+    )
+      return;
+    resettingRef.current = true;
+    setBackupBusy(true);
+    setResetError("");
+    try {
+      await store.current.settled();
+      setBook({ ...store.current.notebook });
+      setResetCount(store.current.notebook.pages.length);
+    } catch (error) {
+      resettingRef.current = false;
+      setBackupBusy(false);
+      setStatus("Could not open reset: " + String(error));
+    }
+  }
+  function cancelReset() {
+    if (resetWorking) return;
+    resetDialog.current?.close();
+    setResetCount(undefined);
+    resettingRef.current = false;
+    setBackupBusy(false);
+  }
+  async function confirmReset(withExport: boolean) {
+    if (!store.current || resetCount === undefined || resetWorking) return;
+    setResetWorking(true);
+    setResetError("");
+    try {
+      if (withExport && !(await download()))
+        throw Error(
+          "PDF export failed. Notebook was not reset. Resolve the export error or cancel.",
+        );
+      await store.current.reset();
+      // The transaction is durable before any editor/session state is discarded.
+      clearInkClipboard();
+      inkHistories.current = new InkHistoryCache();
+      activeRef.current = "";
+      latestId.current = "";
+      setActive("");
+      setNewSlides(0);
+      for (const resolve of displayWaiters.current.values()) resolve();
+      displayWaiters.current.clear();
+      connection.current?.delivery?.invalidateIncoming();
+      let synchronized = true;
+      if (connection.current?.ready) {
+        try {
+          await connection.current.delivery?.syncNotebook();
+        } catch {
+          synchronized = false; /* Session tick retries without undoing the durable reset. */
+        }
+      }
+      if (backupURL.current) URL.revokeObjectURL(backupURL.current);
+      backupURL.current = "";
+      setBackupDownload(undefined);
+      if (!withExport) {
+        if (pdfURL.current) URL.revokeObjectURL(pdfURL.current);
+        pdfURL.current = "";
+        setPDFReady(undefined);
+        setExportStatus(
+          "Export includes every saved slide and handwritten note.",
+        );
+      }
+      setBook({ ...store.current.notebook });
+      setStatus(
+        synchronized
+          ? "Notebook reset. Connection preserved; the next capture becomes Page 1."
+          : "Notebook reset. Capture synchronization pending; wait before capturing again.",
+      );
+      resetDialog.current?.close();
+      setResetCount(undefined);
+      resettingRef.current = false;
+      setBackupBusy(false);
+    } catch (error) {
+      setResetError(String(error));
+    } finally {
+      setResetWorking(false);
     }
   }
   const pageIndex = book?.pages.findIndex((p) => p.id === active) ?? -1,
@@ -553,6 +704,38 @@ function App() {
   };
   return (
     <main className={tablet ? "tablet-view" : undefined}>
+      <dialog
+        ref={resetDialog}
+        aria-labelledby="reset-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          cancelReset();
+        }}
+      >
+        <h2 id="reset-title">Reset Notebook?</h2>
+        <p>
+          Delete {resetCount ?? 0} page{resetCount === 1 ? "" : "s"}, including
+          captured images and handwriting? This cannot be undone.
+        </p>
+        <p role="alert">{resetError}</p>
+        <div className="reset-actions">
+          <button
+            disabled={resetWorking || resetCount === 0}
+            onClick={() => void confirmReset(true)}
+          >
+            Export PDF &amp; Reset
+          </button>
+          <button
+            disabled={resetWorking}
+            onClick={() => void confirmReset(false)}
+          >
+            Reset Without Exporting
+          </button>
+          <button autoFocus disabled={resetWorking} onClick={cancelReset}>
+            Cancel
+          </button>
+        </div>
+      </dialog>
       <h1>PickNote · combined feasibility · {tablet ? "Tablet" : "Host"}</h1>
       <p>
         Signaling:{" "}
@@ -630,6 +813,18 @@ function App() {
         <section className="notebook" aria-label="Tablet notebook">
           <div className="notebook-toolbar" aria-label="Notebook toolbar">
             <nav aria-label="Notebook page navigation">
+              <button
+                disabled={
+                  !book ||
+                  writing ||
+                  backupBusy ||
+                  exporting ||
+                  backgroundSaving
+                }
+                onClick={() => void openReset()}
+              >
+                Reset Notebook
+              </button>
               {page && (
                 <label>
                   Page background{" "}

@@ -46,6 +46,7 @@ export const descriptorSchema = z.strictObject({
   id: z.uuid(),
   metadata: captureSchema,
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  epoch: z.uuid().optional(),
   upstreamMs: z.number().finite().min(0).max(120000),
 });
 export type Descriptor = z.infer<typeof descriptorSchema>;
@@ -73,6 +74,7 @@ export type Page = {
   modifiedAt: string;
 };
 export type Notebook = {
+  captureEpoch?: string;
   version: 1;
   id: string;
   title: string;
@@ -90,6 +92,8 @@ export function validateNotebook(value: unknown): Notebook {
   if (
     !n ||
     n.version !== 1 ||
+    (n.captureEpoch !== undefined &&
+      !z.uuid().safeParse(n.captureEpoch).success) ||
     !z.uuid().safeParse(n.id).success ||
     typeof n.title !== "string" ||
     n.title.length > 200 ||

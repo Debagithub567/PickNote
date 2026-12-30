@@ -28,6 +28,7 @@ export class CombinedSession {
   online = false;
   signalState = "connecting";
   joining = false;
+  channelOpenedAt = 0;
   readonly validJoinLink: boolean;
   private pairingStatus: string;
   private expiry: ReturnType<typeof setInterval>;
@@ -43,6 +44,10 @@ export class CombinedSession {
       m: TransferMetrics,
     ) => Promise<Record<string, number>>,
     known: (d: Descriptor) => boolean,
+    private notebookState?: {
+      current?: () => string | undefined;
+      received?: (epoch: string | undefined) => void;
+    },
   ) {
     this.validJoinLink =
       !tablet || signalClientSchema.safeParse(this.joinRequest()).success;
@@ -92,6 +97,7 @@ export class CombinedSession {
           this.transfers?.close();
           this.transfers = undefined;
           if (c) {
+            this.channelOpenedAt = Date.now();
             this.transfers = new ChannelTransfers(
               c,
               () => this.peer.maxMessageSize,
@@ -109,7 +115,9 @@ export class CombinedSession {
               receive,
               log,
               known,
+              notebookState,
             );
+            if (tablet) this.delivery.announceNotebook();
           }
           update();
         },
@@ -133,6 +141,13 @@ export class CombinedSession {
     this.log("Signaling endpoint: " + endpoint.href);
     this.signal.connect();
     this.expiry = setInterval(() => {
+      if (this.tablet && this.ready && !this.delivery?.notebookConfirmed) {
+        try {
+          this.delivery?.announceNotebook();
+        } catch {
+          /* Retry on the next tick. */
+        }
+      }
       if (this.session && this.session.expiresAt <= Date.now())
         this.end("Session expired; create a new session");
     }, 500);

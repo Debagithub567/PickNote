@@ -312,3 +312,18 @@ a {
 .lasso-controls button {
   padding: 5px 9px;
 }
+
+dialog {
+  max-width: min(480px, 85vw);
+  border: 1px solid #bac7d9;
+  border-radius: 8px;
+  padding: 20px;
+}
+dialog::backdrop {
+  background: #10203466;
+}
+.reset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

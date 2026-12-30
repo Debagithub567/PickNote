@@ -38,6 +38,9 @@ import {
 } from "@picknote/handwriting/selection";
 // One bounded, private clipboard shared across page editor mounts in this tab.
 let inkClipboard: Stroke[] = [];
+export function clearInkClipboard() {
+  inkClipboard = [];
+}
 export function InkSurface({
   page,
   history,
