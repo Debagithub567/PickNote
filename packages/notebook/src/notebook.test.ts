@@ -268,3 +268,100 @@ it("treats missing background as legacy ruled without mutating stored data and r
   (book.pages[0] as any).background = "grid";
   expect(() => validateNotebook(book)).toThrow("page");
 });
+
+it("notebook state controls validate generation and leave persisted data ownership to the tablet", () => {
+  const state = vi.fn(),
+    sent: AppMessage[] = [];
+  const transfers = {
+    send: (m: AppMessage) => sent.push(m),
+  } as unknown as ChannelTransfers;
+  const receiver = new NotebookDelivery(
+    transfers,
+    vi.fn(),
+    vi.fn(),
+    undefined,
+    { received: state },
+  );
+  const epoch = crypto.randomUUID();
+  sendControl(transfers, { version: 1, kind: "notebook-state", epoch });
+  sent.splice(0).forEach((m) => receiver.control(m));
+  expect(state).toHaveBeenCalledWith(epoch);
+  sendControl(transfers, {
+    version: 1,
+    kind: "notebook-state",
+    epoch: "invalid",
+  });
+  sent.splice(0).forEach((m) => receiver.control(m));
+  expect(state).toHaveBeenCalledTimes(1);
+  receiver.close();
+});
+it("announces legacy and reset epochs without closing the transfer channel", () => {
+  const sent: AppMessage[] = [],
+    transfers = {
+      send: (m: AppMessage) => sent.push(m),
+    } as unknown as ChannelTransfers;
+  let epoch: string | undefined;
+  const delivery = new NotebookDelivery(
+    transfers,
+    vi.fn(),
+    vi.fn(),
+    undefined,
+    { current: () => epoch },
+  );
+  delivery.announceNotebook();
+  let reader = new ControlReader();
+  expect(reader.read(sent.pop()!)).toEqual({
+    version: 1,
+    kind: "notebook-state",
+    epoch: null,
+  });
+  epoch = crypto.randomUUID();
+  delivery.invalidateIncoming();
+  delivery.announceNotebook();
+  reader = new ControlReader();
+  expect(reader.read(sent.pop()!)).toEqual({
+    version: 1,
+    kind: "notebook-state",
+    epoch,
+  });
+  delivery.close();
+});
+it("reset synchronization requires a matching acknowledgement and closes outstanding waits", async () => {
+  const sent: AppMessage[] = [],
+    transfers = {
+      send: (m: AppMessage) => sent.push(m),
+    } as unknown as ChannelTransfers;
+  const epoch = crypto.randomUUID();
+  const delivery = new NotebookDelivery(
+    transfers,
+    vi.fn(),
+    vi.fn(),
+    undefined,
+    { current: () => epoch },
+  );
+  let completed = false;
+  const ready = delivery.syncNotebook().then(() => {
+    completed = true;
+  });
+  const wrong: AppMessage[] = [];
+  sendControl(
+    { send: (m: AppMessage) => wrong.push(m) } as unknown as ChannelTransfers,
+    { version: 1, kind: "notebook-state-ack", epoch: crypto.randomUUID() },
+  );
+  wrong.forEach((m) => delivery.control(m));
+  await Promise.resolve();
+  expect(completed).toBe(false);
+  expect(delivery.notebookConfirmed).toBe(false);
+  const correct: AppMessage[] = [];
+  sendControl(
+    { send: (m: AppMessage) => correct.push(m) } as unknown as ChannelTransfers,
+    { version: 1, kind: "notebook-state-ack", epoch },
+  );
+  correct.forEach((m) => delivery.control(m));
+  await ready;
+  expect(completed).toBe(true);
+  expect(delivery.notebookConfirmed).toBe(true);
+  const pending = delivery.waitNotebookState();
+  delivery.close();
+  await expect(pending).rejects.toThrow("connection interrupted");
+});

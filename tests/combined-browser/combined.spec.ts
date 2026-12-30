@@ -492,7 +492,13 @@ test("missing peer fails visibly, retry after pairing succeeds, ended sessions n
     lecture.locator("[data-picknote-s2] [role=status]"),
   ).toContainText("not confirmed");
   const tablet = await pair(context, host);
-  await host.getByRole("button", { name: "Retry failed capture" }).click();
+  // Ready-host discovery rejects an unpaired capture before the notebook host
+  // receives bytes, so there is no host-side failed capture to retry.
+  expect(await pages(tablet)).toHaveLength(0);
+  await expect(
+    host.getByRole("button", { name: "Retry failed capture" }),
+  ).toBeDisabled();
+  await pick(lecture);
   await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
   await expect(host.getByTestId("status")).toContainText(
     "Tablet saved capture",
@@ -1694,4 +1700,668 @@ test("editable backup round-trips images, ink, background and placement and refu
   } finally {
     await otherContext.close();
   }
+});
+
+// Real browser pen events exercise pointer capture, CSS/world coordinates and save barriers.
+async function selectionGesture(
+  tablet: Page,
+  points: { x: number; y: number }[],
+  hold = false,
+) {
+  const surface = tablet.getByTestId("surface");
+  await surface.scrollIntoViewIfNeeded();
+  const box = (await surface.boundingBox())!,
+    cdp = await tablet.context().newCDPSession(tablet);
+  const send = async (
+    type: "mousePressed" | "mouseMoved" | "mouseReleased",
+    p: { x: number; y: number },
+  ) =>
+    cdp.send("Input.dispatchMouseEvent", {
+      type,
+      x: box.x + p.x,
+      y: box.y + p.y,
+      button: "left",
+      buttons: type === "mouseReleased" ? 0 : 1,
+      pointerType: "pen",
+      force: type === "mouseReleased" ? 0 : 0.7,
+      clickCount: 1,
+    });
+  await send("mousePressed", points[0]);
+  for (const p of points.slice(1)) await send("mouseMoved", p);
+  const end = async () => {
+    await send("mouseReleased", points.at(-1)!);
+    await cdp.detach();
+  };
+  if (!hold) await end();
+  return end;
+}
+const selectButton = (tablet: Page, name: string) =>
+  tablet.getByRole("button", { name, exact: true }).click();
+async function savedInk(tablet: Page, count: number, pageId?: string) {
+  await expect
+    .poll(async () => {
+      const all = await pages(tablet),
+        p = pageId ? all.find((p) => p.id === pageId) : all[0];
+      return p.strokes.length;
+    })
+    .toBe(count);
+  await expect(tablet.getByTestId("ink-status")).toHaveText(
+    "Saved to IndexedDB",
+  );
+}
+
+test("lasso selects complete strokes; move/resize commit once, copy/cut/paste cross pages, undo/redo and rendered PDF persist", async ({
+  context,
+}, info) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await pick(lecture, 1);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await tablet.getByLabel("Color", { exact: true }).fill("#ff0000");
+  await stroke(tablet, 120);
+  await stroke(tablet, 260);
+  const original = (await pages(tablet))[0],
+    id = original.id;
+  await selectButton(tablet, "Lasso");
+  // Partial segment intersection selects the entire first stroke.
+  const closeLasso = await selectionGesture(
+    tablet,
+    [
+      { x: 130, y: 110 },
+      { x: 160, y: 110 },
+      { x: 160, y: 155 },
+      { x: 130, y: 155 },
+    ],
+    true,
+  );
+  await expect
+    .poll(() =>
+      tablet.locator(".lasso-outline polyline").getAttribute("points"),
+    )
+    .not.toBe("");
+  const outline = (await tablet
+    .locator(".lasso-outline polyline")
+    .getAttribute("points"))!.split(" ");
+  expect(outline[0]).toBe(outline.at(-1));
+  await closeLasso();
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  await expect(tablet.getByTestId("ink-selection")).toBeVisible();
+  expect((await pages(tablet))[0].strokes).toEqual(original.strokes);
+  const release = await selectionGesture(
+    tablet,
+    [
+      { x: 145, y: 132 },
+      { x: 225, y: 332 },
+    ],
+    true,
+  );
+  expect((await pages(tablet))[0].strokes).toEqual(original.strokes); // preview never persists
+  await expect(
+    tablet.getByRole("button", { name: "Next page", exact: true }),
+  ).toBeDisabled();
+  await pick(lecture, 2);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 2");
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  await release();
+  await savedInk(tablet, 2, id);
+  const moved = (await pages(tablet)).find((p) => p.id === id).strokes;
+  expect(moved[0].points[0].x - original.strokes[0].points[0].x).toBeCloseTo(
+    80 / 0.65,
+    0,
+  );
+  expect(moved[0].points[0].y - original.strokes[0].points[0].y).toBeCloseTo(
+    200 / 0.65,
+    0,
+  );
+  expect(moved[1]).toEqual(original.strokes[1]);
+  await selectButton(tablet, "Undo");
+  await savedInk(tablet, 2, id);
+  expect((await pages(tablet)).find((p) => p.id === id).strokes).toEqual(
+    original.strokes,
+  );
+  await selectButton(tablet, "Redo");
+  await savedInk(tablet, 2, id);
+  expect((await pages(tablet)).find((p) => p.id === id).strokes).toEqual(moved);
+  await selectionGesture(tablet, [
+    { x: 170, y: 300 },
+    { x: 320, y: 300 },
+    { x: 320, y: 380 },
+    { x: 170, y: 380 },
+  ]);
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  const h = (await tablet
+      .getByRole("button", { name: "Resize handwriting se", exact: true })
+      .boundingBox())!,
+    sb = (await tablet.getByTestId("surface").boundingBox())!;
+  await selectionGesture(tablet, [
+    { x: h.x + h.width / 2 - sb.x, y: h.y + h.height / 2 - sb.y },
+    { x: h.x + h.width / 2 - sb.x + 50, y: h.y + h.height / 2 - sb.y + 30 },
+  ]);
+  await savedInk(tablet, 2, id);
+  const resized = (await pages(tablet)).find((p) => p.id === id).strokes;
+  expect(resized[0].width).toBeGreaterThan(moved[0].width);
+  expect(resized[0].points.map((p: any) => p.p)).toEqual(
+    original.strokes[0].points.map((p: any) => p.p),
+  );
+  expect(resized[0].color).toBe("#ff0000");
+  await selectButton(tablet, "Copy");
+  await selectButton(tablet, "Duplicate");
+  await savedInk(tablet, 3, id);
+  await selectButton(tablet, "Cut");
+  await savedInk(tablet, 2, id);
+  await selectButton(tablet, "Undo");
+  await savedInk(tablet, 3, id);
+  await selectButton(tablet, "Redo");
+  await savedInk(tablet, 2, id);
+  await selectButton(tablet, "Paste");
+  await savedInk(tablet, 3, id);
+  await selectButton(tablet, "Delete");
+  await savedInk(tablet, 2, id);
+  await selectButton(tablet, "Undo");
+  await savedInk(tablet, 3, id);
+  await selectButton(tablet, "Redo");
+  await savedInk(tablet, 2, id);
+  // Irregular enclosing boundary selects multiple complete strokes.
+  await selectionGesture(tablet, [
+    { x: 60, y: 240 },
+    { x: 150, y: 230 },
+    { x: 400, y: 250 },
+    { x: 420, y: 410 },
+    { x: 70, y: 420 },
+  ]);
+  await expect(tablet.getByTestId("selection-count")).toHaveText("2 selected");
+  await selectButton(tablet, "Deselect");
+  await expect(tablet.getByTestId("ink-selection")).toBeHidden();
+  await selectButton(tablet, "Next page");
+  await selectButton(tablet, "Lasso");
+  await selectButton(tablet, "Paste");
+  const second = (await pages(tablet)).find((p) => p.id !== id).id;
+  await savedInk(tablet, 1, second);
+  const pasted = (await pages(tablet)).find((p) => p.id === second).strokes[0];
+  expect(pasted.width).toBe(resized[0].width);
+  expect(pasted.points.map((p: any) => p.p)).toEqual(
+    resized[0].points.map((p: any) => p.p),
+  );
+  expect(pasted.rendering).toBe("continuous-v1");
+  // Both source and destination history survive navigation, independently.
+  await selectButton(tablet, "Undo");
+  await savedInk(tablet, 0, second);
+  await selectButton(tablet, "Previous page");
+  await selectButton(tablet, "Undo");
+  await savedInk(tablet, 3, id);
+  await selectButton(tablet, "Redo");
+  await savedInk(tablet, 2, id);
+  await selectButton(tablet, "Next page");
+  await selectButton(tablet, "Redo");
+  await savedInk(tablet, 1, second);
+  const beforeRefresh = await pages(tablet);
+  await tablet.reload();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 2");
+  expect(await pages(tablet)).toEqual(beforeRefresh);
+  expect(beforeRefresh.find((p) => p.id === id).imagePlacement).toBe(
+    original.imagePlacement,
+  );
+  const event = tablet.waitForEvent("download");
+  await selectButton(tablet, "Export PDF");
+  const download = await event,
+    path = info.outputPath("lasso-transformed.pdf");
+  await download.saveAs(path);
+  const { renderer, result } = await renderedPDF(context, await readFile(path));
+  expect(result).toHaveLength(2);
+  const point = resized[0].points[Math.floor(resized[0].points.length / 2)];
+  const red = await renderer
+    .locator("canvas")
+    .first()
+    .evaluate((canvas, p) => {
+      const ctx = (canvas as HTMLCanvasElement).getContext("2d")!,
+        d = ctx.getImageData(
+          Math.round(p.x) - 3,
+          Math.round(p.y) - 3,
+          7,
+          7,
+        ).data;
+      for (let i = 0; i < d.length; i += 4)
+        if (d[i] > 180 && d[i + 1] < 80 && d[i + 2] < 80) return true;
+      return false;
+    }, point);
+  expect(red).toBe(true);
+  await renderer.close();
+});
+
+test("lasso remains aligned after zoom/pan at DPR 2, rejects palms and restores cancelled previews", async ({
+  context,
+}) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  const metrics = await context.newCDPSession(tablet);
+  await metrics.send("Emulation.setDeviceMetricsOverride", {
+    width: 1280,
+    height: 1000,
+    deviceScaleFactor: 2,
+    mobile: false,
+  });
+  await pick(lecture);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await stroke(tablet, 120);
+  const original = (await pages(tablet))[0];
+  await selectButton(tablet, "Lasso");
+  await tablet.getByTestId("surface").evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(
+      new WheelEvent("wheel", {
+        clientX: r.left + 100,
+        clientY: r.top + 100,
+        deltaY: -Math.log(2) / 0.002,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  // Zoom at (100,100) produces view (-70,-70,1.3).
+  await selectionGesture(tablet, [
+    { x: 75, y: 115 },
+    { x: 310, y: 115 },
+    { x: 310, y: 220 },
+    { x: 75, y: 220 },
+  ]);
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  await tablet.getByTestId("surface").evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    // Tool switching must preserve stylus-only: a mouse drag cannot transform ink.
+    for (const type of ["pointerdown", "pointermove", "pointerup"])
+      el.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 91,
+          pointerType: "mouse",
+          button: 0,
+          buttons: type === "pointerup" ? 0 : 1,
+          clientX: r.left + 150,
+          clientY: r.top + 150,
+          bubbles: true,
+        }),
+      );
+  });
+  const release = await selectionGesture(
+    tablet,
+    [
+      { x: 150, y: 160 },
+      { x: 250, y: 300 },
+    ],
+    true,
+  );
+  await tablet.getByTestId("surface").evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    for (const type of ["pointerdown", "pointermove", "pointerup"])
+      el.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 99,
+          pointerType: "touch",
+          button: 0,
+          clientX: r.left + 300,
+          clientY: r.top + 250,
+          bubbles: true,
+        }),
+      );
+  });
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  await tablet.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await release();
+  expect((await pages(tablet))[0].strokes).toEqual(original.strokes);
+  // Pan with a real captured touch pointer after the pen proximity guard.
+  const touch = await context.newCDPSession(tablet),
+    box = (await tablet.getByTestId("surface").boundingBox())!;
+  // Match the editor's existing 350 ms pen proximity guard.
+  await tablet.waitForTimeout(400);
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: box.x + 400, y: box.y + 350 }],
+  });
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ x: box.x + 440, y: box.y + 380 }],
+  });
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await selectButton(tablet, "Deselect");
+  await selectionGesture(tablet, [
+    { x: 115, y: 145 },
+    { x: 350, y: 145 },
+    { x: 350, y: 250 },
+    { x: 115, y: 250 },
+  ]);
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  expect((await pages(tablet))[0].strokes).toEqual(original.strokes);
+  await selectButton(tablet, "Pen");
+  await expect(tablet.getByTestId("ink-selection")).toBeHidden();
+
+  await selectButton(tablet, "Reset view");
+  await selectionGesture(tablet, [{ x: 400, y: 100 }]); // A single-point ink tap.
+  await savedInk(tablet, 2, original.id);
+  const dot = (await pages(tablet))[0].strokes[1];
+  await selectButton(tablet, "Lasso");
+  await selectionGesture(tablet, [
+    { x: 380, y: 80 },
+    { x: 420, y: 80 },
+    { x: 420, y: 120 },
+    { x: 380, y: 120 },
+  ]);
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  await expect(tablet.getByTestId("ink-selection")).toBeVisible();
+  const tinyBox = (await tablet.getByTestId("ink-selection").boundingBox())!;
+  expect(tinyBox.width).toBeGreaterThanOrEqual(47);
+  expect(tinyBox.height).toBeGreaterThanOrEqual(47);
+  await selectionGesture(tablet, [
+    { x: 400, y: 100 },
+    { x: 440, y: 150 },
+  ]);
+  await savedInk(tablet, 2, original.id);
+  expect(
+    (await pages(tablet))[0].strokes[1].points[0].x - dot.points[0].x,
+  ).toBeCloseTo(40 / 0.65, 0);
+  expect((await pages(tablet))[0].strokes[0]).toEqual(original.strokes[0]);
+  await selectButton(tablet, "Undo");
+  await savedInk(tablet, 2, original.id);
+  expect((await pages(tablet))[0].strokes[1]).toEqual(dot);
+  expect(await tablet.evaluate(() => devicePixelRatio)).toBe(2);
+  await metrics.detach();
+  await touch.detach();
+});
+
+async function resetChoice(tablet: Page, choice: string) {
+  await selectButton(tablet, "Reset Notebook");
+  const dialog = tablet.getByRole("dialog", { name: "Reset Notebook?" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: choice, exact: true }).click();
+  return dialog;
+}
+
+test("reset confirmation cancels safely, export failure preserves notes, export and reset preserves connection and clears editor state", async ({
+  context,
+}, info) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await pick(lecture, 1);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await stroke(tablet);
+  await selectButton(tablet, "Lasso");
+  await selectionGesture(tablet, [
+    { x: 80, y: 100 },
+    { x: 220, y: 100 },
+    { x: 220, y: 170 },
+    { x: 80, y: 170 },
+  ]);
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  await selectButton(tablet, "Copy");
+  await pick(lecture, 2);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 2");
+  const original = await pages(tablet);
+  await tablet.evaluate(() =>
+    localStorage.setItem("reset-test-setting", "preserve"),
+  );
+  await selectButton(tablet, "Reset Notebook");
+  let dialog = tablet.getByRole("dialog", { name: "Reset Notebook?" });
+  await expect(dialog).toContainText("Delete 2 pages");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(await pages(tablet)).toEqual(original);
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  await expect(
+    tablet.getByRole("button", { name: "Paste", exact: true }),
+  ).toBeEnabled();
+  await tablet.evaluate(() => {
+    const original = Blob.prototype.arrayBuffer;
+    (window as any).restoreResetBuffer = () => {
+      Blob.prototype.arrayBuffer = original;
+    };
+    Blob.prototype.arrayBuffer = async () => {
+      throw Error("Reset export read failure");
+    };
+  });
+  dialog = await resetChoice(tablet, "Export PDF & Reset");
+  await expect(dialog).toContainText("Notebook was not reset");
+  expect(await pages(tablet)).toEqual(original);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await tablet.evaluate(() => (window as any).restoreResetBuffer());
+  await tablet.evaluate(() => {
+    const original = IDBObjectStore.prototype.put;
+    (window as any).restoreResetPut = () => {
+      IDBObjectStore.prototype.put = original;
+    };
+    IDBObjectStore.prototype.put = function (
+      ...args: Parameters<IDBObjectStore["put"]>
+    ) {
+      if (this.name === "books" && args[0]?.order?.length === 0)
+        throw Error("Simulated reset book failure");
+      return original.apply(this, args);
+    };
+  });
+  dialog = await resetChoice(tablet, "Reset Without Exporting");
+  await expect(dialog).toContainText("Simulated reset book failure");
+  expect(await pages(tablet)).toEqual(original);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await tablet.evaluate(() => (window as any).restoreResetPut());
+  const downloadEvent = tablet.waitForEvent("download");
+  await resetChoice(tablet, "Export PDF & Reset");
+  const download = await downloadEvent,
+    path = info.outputPath("reset-backup.pdf");
+  await download.saveAs(path);
+  expect(await download.failure()).toBeNull();
+  const { renderer, result } = await renderedPDF(context, await readFile(path));
+  expect(result).toHaveLength(2);
+  expect(result[0].vectorPaints).toBeGreaterThan(0);
+  await renderer.close();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 0 of 0");
+  expect(await pages(tablet)).toEqual([]);
+  await expect(tablet.getByTestId("surface")).toHaveCount(0);
+  await expect(host.getByTestId("peer-state")).toHaveText("connected");
+  await expect(tablet.getByTestId("peer-state")).toHaveText("connected");
+  expect(
+    await tablet.evaluate(() => localStorage.getItem("reset-test-setting")),
+  ).toBe("preserve");
+  // Give the tablet's ordered control message a chance to be observed on the host.
+  await expect(
+    host.getByRole("button", { name: "Retry failed capture", exact: true }),
+  ).toBeDisabled();
+  await pick(lecture, 3);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await expect(
+    lecture.locator("[data-picknote-s2] [role=status]"),
+  ).toContainText("Saved on tablet");
+  const fresh = (await pages(tablet))[0];
+  expect(fresh.id).not.toBe(original[0].id);
+  expect(fresh.strokes).toEqual([]);
+  expect(fresh.imagePlacement).toBeUndefined();
+  await selectButton(tablet, "Lasso");
+  await expect(
+    tablet.getByRole("button", { name: "Paste", exact: true }),
+  ).toBeDisabled();
+  await expect(tablet.getByTestId("selection-count")).toHaveText("0 selected");
+  await selectButton(tablet, "Undo");
+  await selectButton(tablet, "Redo");
+  expect((await pages(tablet))[0].strokes).toEqual([]);
+  await tablet.reload();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  expect((await pages(tablet))[0].id).toBe(fresh.id);
+});
+
+test("reset without export rejects old and queued captures, survives refresh/reconnect/server restart, and normal reconnect restores new notes", async ({
+  context,
+  restartApp,
+}) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await pick(lecture, 1);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await stroke(tablet);
+  // Hold a previously accepted host capture during PNG decoding, before descriptor/send.
+  const old = await host.evaluate(() => {
+    const raw = structuredClone((window as any).lastCapture),
+      original = window.fetch;
+    let release!: () => void;
+    const barrier = new Promise<void>((r) => (release = r));
+    (window as any).resetRelease = () => {
+      window.fetch = original;
+      release();
+    };
+    window.fetch = async (...args: Parameters<typeof fetch>) => {
+      if (typeof args[0] === "string" && args[0].startsWith("data:image/png")) {
+        (window as any).resetHeld = true;
+        await barrier;
+      }
+      return original(...args);
+    };
+    raw.id = crypto.randomUUID();
+    window.postMessage(raw, location.origin);
+    return (window as any).lastCapture;
+  });
+  await expect
+    .poll(() => host.evaluate(() => (window as any).resetHeld))
+    .toBe(true);
+  let downloads = 0;
+  tablet.on("download", () => downloads++);
+  await resetChoice(tablet, "Reset Without Exporting");
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 0 of 0");
+  await host.evaluate(() => (window as any).resetRelease());
+  await expect(host.getByTestId("status")).toContainText(
+    /Notebook was reset|Capture predates notebook reset/,
+  );
+  expect(await pages(tablet)).toEqual([]);
+  expect(downloads).toBe(0);
+  await host.evaluate((raw) => window.postMessage(raw, location.origin), old);
+  await expect(host.getByTestId("status")).toContainText(
+    /Notebook was reset|Capture predates notebook reset/,
+  );
+  await tablet.reload();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 0 of 0");
+  await expect(tablet.getByTestId("peer-state")).toHaveText("connected");
+  expect(await pages(tablet)).toEqual([]);
+  // A fresh host document must learn the durable reset epoch before accepting any stale data.
+  await host.reload();
+  await expect(host.getByTestId("peer-state")).toHaveText("connected");
+  await host.evaluate((raw) => window.postMessage(raw, location.origin), old);
+  await expect.poll(async () => (await pages(tablet)).length).toBe(0);
+  await restartApp();
+  await tablet.reload();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 0 of 0");
+  if (process.env.COMBINED_RESTART_TEST) {
+    // The existing signaling server keeps pairing sessions in memory. A real
+    // server restart needs its normal fresh pairing; reset itself did not.
+    await host.reload();
+    await expect(
+      host.getByRole("button", { name: "Create session", exact: true }),
+    ).toBeEnabled();
+    await selectButton(host, "Create session");
+    await expect(host.getByTestId("pairing-link")).toBeVisible();
+    await tablet.goto(
+      (await host.getByTestId("pairing-link").getAttribute("href"))!,
+    );
+    await tablet.reload();
+    await expect(tablet.getByTestId("page-count")).toHaveText("Page 0 of 0");
+    await selectButton(tablet, "Request to join");
+    await selectButton(host, "Approve");
+  }
+  await expect(tablet.getByTestId("peer-state")).toHaveText("connected");
+  await pick(lecture, 2);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await stroke(tablet);
+  const saved = await pages(tablet);
+  await tablet.reload();
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  expect(await pages(tablet)).toEqual(saved);
+});
+
+test("reset storage barrier serializes pending writes, rejects stale saves/deliveries after reopen, and rolls back failed deletion", async ({
+  context,
+}) => {
+  const probe = await context.newPage();
+  await probe.goto("/");
+  const result = await probe.evaluate(async (path) => {
+    const { NotebookStore } = await import("/@fs" + path);
+    const storage = await NotebookStore.open();
+    const canvas = document.createElement("canvas");
+    canvas.width = 2;
+    canvas.height = 2;
+    const image = await new Promise<Blob>((r) =>
+      canvas.toBlob((b) => r(b!), "image/png"),
+    );
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      await image.arrayBuffer(),
+    );
+    const descriptor = {
+      version: 1,
+      kind: "capture",
+      id: crypto.randomUUID(),
+      upstreamMs: 0,
+      sha256: [...new Uint8Array(digest)]
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join(""),
+      metadata: {
+        version: 1,
+        method: "direct-video",
+        videoId: "abcdefghijk",
+        title: "Reset fixture",
+        sourceUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+        videoTimeSeconds: 1,
+        capturedAt: new Date().toISOString(),
+        sourceWidth: 2,
+        sourceHeight: 2,
+        width: 2,
+        height: 2,
+        imageBytes: image.size,
+        processingMs: 0,
+        paused: true,
+        playbackRate: 1,
+        timingNote: "Fixture",
+      },
+    };
+    await storage.add(descriptor, image);
+    const pendingSave = storage.saveInk(descriptor.id, [
+      { color: "#123456", width: 4, points: [{ x: 10, y: 20, p: 0.8 }] },
+    ]);
+    const pendingCapture = storage.add(
+      { ...descriptor, id: crypto.randomUUID() },
+      image,
+    );
+    const reset = storage.reset();
+    await Promise.all([pendingSave, pendingCapture, reset]);
+    let rejectedReplay = false;
+    try {
+      await storage.add(descriptor, image);
+    } catch {
+      rejectedReplay = true;
+    }
+    const empty = storage.notebook.pages.length === 0;
+    const first = storage.notebook.captureEpoch;
+    const original = IDBObjectStore.prototype.clear;
+    IDBObjectStore.prototype.clear = function () {
+      throw Error("Simulated reset transaction failure");
+    };
+    let failure = "";
+    try {
+      await storage.reset();
+    } catch (error) {
+      failure = String(error);
+    }
+    IDBObjectStore.prototype.clear = original;
+    const intact = storage.notebook.captureEpoch === first;
+    storage.close();
+    const reopened = await NotebookStore.open();
+    const durable = reopened.notebook.captureEpoch === first;
+    let stale = "";
+    try {
+      await reopened.saveInk(descriptor.id, []);
+    } catch (error) {
+      stale = String(error);
+    }
+    reopened.close();
+    return { failure, intact, durable, stale, empty, rejectedReplay };
+  }, resolve("packages/notebook/src/storage.ts"));
+  expect(result.empty).toBe(true);
+  expect(result.rejectedReplay).toBe(true);
+  expect(result.failure).toContain("Simulated reset transaction failure");
+  expect(result.intact).toBe(true);
+  expect(result.durable).toBe(true);
+  expect(result.stale).toContain("Page no longer exists");
 });
