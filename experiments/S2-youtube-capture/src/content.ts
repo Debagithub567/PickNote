@@ -40,7 +40,7 @@ async function initialize() {
   host.dataset.picknoteS2 = "";
   Object.assign(host.style, {
     all: "initial",
-    display: "block",
+    display: "none",
     background: "transparent",
     margin: "0",
     padding: "0",
@@ -55,7 +55,7 @@ async function initialize() {
   const shadow = host.attachShadow({ mode: "open" });
   shadow.innerHTML = `<style>
 :host{font:13px system-ui;color:#183047;line-height:1.4}*{box-sizing:border-box}[hidden]{display:none!important}button,a{font:inherit;cursor:pointer;border:1px solid #8da8c2;background:#fff;color:#183047;border-radius:5px;padding:6px 9px;text-decoration:none}button:disabled{opacity:.6;cursor:wait}.head,.controls{display:flex;gap:4px;align-items:center}.head{width:max-content;max-width:100%;background:transparent}.expand-indicator{margin-left:4px}.handle{touch-action:none;cursor:grab;user-select:none;padding:6px}.handle:active{cursor:grabbing}.brand,button.pick{background:#163d78;color:white;font-weight:bold}.controls{width:max-content;max-width:100%;margin-top:4px}.actions{display:flex;gap:4px}.feedback{max-width:260px;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#f6f9fc;border-radius:4px;margin-top:4px}.feedback summary{cursor:pointer;padding:3px 5px}.feedback p{padding:4px 6px;white-space:pre-wrap}.controls{display:block}.panel{background:#f6f9fc;border:1px solid #8da8c2;border-radius:6px;padding:8px;width:360px;max-width:100%;max-height:40vh;overflow:auto;margin-top:4px;box-shadow:0 4px 20px #0005}img{max-width:100%;height:auto;background:#ddd}pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}p{margin:6px 0}ul{padding-left:0;list-style:none}li{margin:5px 0}a{display:inline-block;margin:4px 4px 0 0}
-</style><div class="head"><button class="handle" aria-label="Move PickNote widget" title="Drag to move; arrow keys also move">⠿</button><button class="brand" aria-expanded="false" aria-controls="picknote-controls">PickNote<span class="expand-indicator" aria-hidden="true">▸</span></button></div><div id="picknote-controls" class="controls" hidden><nav class="actions"><button class="pick">Pick frame</button><button class="toggle">History (0)</button></nav><details class="feedback" hidden><summary><span class="feedback-summary"></span> · Details</summary><p role="status" aria-live="polite"></p></details></div><section class="panel" hidden><strong>PickNote · capture history</strong><p class="limits">Temporary history: at most 20 images / 64 MiB encoded. Refresh clears captures; widget position is remembered.</p><div class="preview"></div><button class="clear">Clear history</button><ul></ul></section>`;
+</style><div class="head"><button class="handle" aria-label="Move PickNote widget" title="Drag to move; arrow keys also move">⠿</button><button class="brand" aria-expanded="false" aria-controls="picknote-controls">PickNote<span class="expand-indicator" aria-hidden="true">▸</span></button><button class="close" aria-label="Hide PickNote widget" title="Hide PickNote">×</button></div><div id="picknote-controls" class="controls" hidden><nav class="actions"><button class="pick">Pick frame</button><button class="toggle">History (0)</button></nav><button class="visible-crop" hidden>Capture visible crop</button><details class="feedback" hidden><summary><span class="feedback-summary"></span> · Details</summary><p role="status" aria-live="polite"></p></details></div><section class="panel" hidden><strong>PickNote · capture history</strong><p class="limits">Temporary history: at most 20 images / 64 MiB encoded. Refresh clears captures; widget position is remembered.</p><div class="preview"></div><button class="clear">Clear history</button><ul></ul></section>`;
   const widget = floatingWidget(host, shadow);
   const pick = shadow.querySelector<HTMLButtonElement>(".pick")!,
     toggle = shadow.querySelector<HTMLButtonElement>(".toggle")!,
@@ -67,7 +67,28 @@ async function initialize() {
   let selected: string | undefined,
     busy = false,
     stopped = false,
-    lastURL = location.href;
+    lastURL = location.href,
+    activated = false;
+  let poll: ReturnType<typeof setInterval> | undefined;
+  function setActivated(value: boolean) {
+    activated = value;
+    clearInterval(poll);
+    poll = undefined;
+    if (value) {
+      poll = setInterval(sync, 500);
+      if (!panel.hidden) render();
+    }
+    sync();
+  }
+  shadow.querySelector<HTMLButtonElement>(".close")!.onclick = () =>
+    setActivated(false);
+  shadow.querySelector<HTMLButtonElement>(".visible-crop")!.onclick = () => {
+    void api.runtime
+      .sendMessage({ type: "s2-request-visible" })
+      .catch(() =>
+        report("Visible capture unavailable; allow extension access and retry"),
+      );
+  };
   type Pending = {
     video: HTMLVideoElement;
     meta: Metadata;
@@ -160,7 +181,7 @@ async function initialize() {
   }
   function store(c: Capture) {
     selected = history.add(c).url;
-    if (!panel.hidden) render();
+    if (activated && !panel.hidden) render();
     else label();
     report(
       `Captured ${c.metadata.width} × ${c.metadata.height} · ${c.blob.size} bytes · ${c.metadata.processingMs.toFixed(1)} ms · ${c.metadata.method}`,
@@ -199,9 +220,11 @@ async function initialize() {
       if (!stopped) store(c);
     } catch (e) {
       const security = e instanceof DOMException && e.name === "SecurityError";
+      shadow.querySelector<HTMLButtonElement>(".visible-crop")!.hidden =
+        !security;
       report(
         security
-          ? "Direct extraction blocked by cross-origin canvas security. For unprotected content only, click the PickNote extension toolbar icon to capture a visible crop; overlays may remain."
+          ? "Direct extraction blocked by cross-origin canvas security. For unprotected content only, use Capture visible crop; overlays may remain."
           : e instanceof Error
             ? e.message
             : "Capture failed",
@@ -238,6 +261,10 @@ async function initialize() {
       return;
     }
     route();
+    if (!activated) {
+      host.style.display = "none";
+      return;
+    }
     let allowed = true;
     try {
       videoId(location.href, __S2_FIXTURE__);
@@ -311,7 +338,7 @@ async function initialize() {
       started: performance.now(),
       timer: setTimeout(() => {
         finish();
-        report("Visible capture timed out; click the toolbar icon to retry");
+        report("Visible capture timed out; use Capture visible crop to retry");
       }, 6000),
     };
     // Let the compositor remove our own UI before Chrome takes the screenshot.
@@ -405,6 +432,11 @@ async function initialize() {
       !("type" in message)
     )
       return;
+    if (message.type === "s2-toggle-widget") {
+      setActivated(!activated);
+      respond({ active: activated });
+      return;
+    }
     if (message.type === "s2-ping") {
       sync();
       respond({ ready: !stopped, protocol: 2 });
@@ -456,7 +488,7 @@ async function initialize() {
   document.addEventListener("fullscreenchange", sync);
   window.addEventListener("resize", sync);
   window.addEventListener("scroll", sync, { passive: true });
-  const poll = setInterval(sync, 500);
+  document.documentElement.append(host);
   sync();
   function dispose() {
     stopped = true;

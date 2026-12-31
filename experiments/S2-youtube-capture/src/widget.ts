@@ -40,6 +40,7 @@ export function floatingWidget(host: HTMLElement, shadow: ShadowRoot) {
     };
   }
   function place() {
+    if (host.style.display === "none") return;
     const b = bounds();
     if (!b || !b.width || !b.height) return;
     // CSS zoom affects fixed-position coordinates too; DOMRects are viewport pixels.

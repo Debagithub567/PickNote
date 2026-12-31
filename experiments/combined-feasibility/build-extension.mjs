@@ -37,7 +37,7 @@ const manifest = JSON.parse(
 manifest.name =
   "PickNote combined feasibility" +
   (fixture ? " (LOCAL FIXTURE TEST BUILD)" : "");
-manifest.version = "0.1.1";
+manifest.version = "0.1.2";
 manifest.description =
   "Isolated local capture-to-notebook feasibility experiment";
 manifest.host_permissions = [

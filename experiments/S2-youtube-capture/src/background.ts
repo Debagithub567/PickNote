@@ -1,7 +1,6 @@
 import { api, type Tab } from "./browser";
 import { videoId } from "./model";
-const ACTION_TITLE =
-  "PickNote S2: activate Pick frame if needed; otherwise capture a visible player crop";
+const ACTION_TITLE = "PickNote: show or hide the widget in this tab";
 async function resetBadge(tabId: number) {
   await api.action.setBadgeText({ tabId, text: "" });
   await api.action.setTitle({ tabId, title: ACTION_TITLE });
@@ -64,7 +63,9 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     !message ||
     typeof message !== "object" ||
     !("type" in message) ||
-    !["s2-ready", "s2-direct-success"].includes(String(message.type))
+    !["s2-ready", "s2-direct-success", "s2-request-visible"].includes(
+      String(message.type),
+    )
   )
     return;
   try {
@@ -79,6 +80,12 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
       return;
   } catch {
     return;
+  }
+  if (message.type === "s2-request-visible") {
+    void visibleFallback(sender.tab)
+      .then(() => respond({ ok: true }))
+      .catch(() => respond({ ok: false }));
+    return true;
   }
   void resetBadge(sender.tab.id)
     .then(() => respond({ ok: true }))
@@ -181,5 +188,30 @@ api.action.onClicked.addListener((tab) => {
     }
   ).__picknoteToolbarActivation;
   if (activation?.(tab)) return;
-  void visibleFallback(tab).catch(() => {});
+  void toggleWidget(tab).catch(() => {});
 });
+
+// No persistent activation map: each content document owns its tab-local state.
+export async function toggleWidget(tab: Tab) {
+  if (tab.id === undefined || !tab.url) return;
+  const url = new URL(tab.url);
+  if (
+    !(
+      url.protocol === "https:" &&
+      ["www.youtube.com", "youtube.com"].includes(url.hostname)
+    ) &&
+    !(__S2_FIXTURE__ && url.origin === "http://127.0.0.1:5180")
+  )
+    return;
+  try {
+    await alreadyReady(tab.id);
+    await api.tabs.sendMessage(tab.id, { type: "s2-toggle-widget" });
+    await resetBadge(tab.id);
+  } catch {
+    await api.action.setBadgeText({ tabId: tab.id, text: "LOAD" });
+    await api.action.setTitle({
+      tabId: tab.id,
+      title: "Allow PickNote on YouTube, then click again or refresh the tab.",
+    });
+  }
+}
