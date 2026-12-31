@@ -13,7 +13,7 @@ import {
 } from "@picknote/handwriting";
 import { InkRenderer, InkTimings } from "@picknote/handwriting/renderer";
 import {
-  geometry,
+  pageGeometry,
   defaultPlacement,
   moveImage,
   resizeImage,
@@ -91,6 +91,7 @@ export function InkSurface({
       reset: () => {},
       repaint: () => {},
       placement: (_value: ImagePlacement) => {},
+      layout: (_value: boolean) => {},
       background: (_value: "ruled" | "blank") => {},
     }),
     save = useRef(onSave),
@@ -104,7 +105,7 @@ export function InkSurface({
   useEffect(() => {
     const el = surface.current!,
       cv = canvas.current!;
-    const g = geometry(page.metadata),
+    const g = pageGeometry(page),
       url = URL.createObjectURL(page.image),
       image = new Image(),
       painter = new InkRenderer(
@@ -114,6 +115,8 @@ export function InkSurface({
         timings,
       );
     image.src = url;
+    let extraWritingArea = page.extraWritingArea !== false;
+    painter.setGeometry(g, !extraWritingArea);
     painter.setBackground(page.background ?? "ruled");
     let placement = page.imagePlacement ?? defaultPlacement(page.metadata);
     painter.setImagePlacement(placement);
@@ -398,10 +401,26 @@ export function InkSurface({
         requestPaint();
       },
       repaint: () => requestPaint(),
+      layout: (value) => {
+        extraWritingArea = value;
+        Object.assign(
+          g,
+          pageGeometry({
+            ...page,
+            imagePlacement: placement,
+            extraWritingArea: value,
+          }),
+        );
+        painter.setGeometry(g, !value);
+        selectInk([]);
+        if (!value && view.y + g.height * view.scale < 40) view.y = 15;
+        requestPaint();
+      },
       placement: (value) => {
         if (!imageDrag) {
           placement = value;
           painter.setImagePlacement(value);
+          actions.current.layout(extraWritingArea);
           requestPaint();
         }
       },
@@ -433,6 +452,10 @@ export function InkSurface({
       const p = local(e, rect);
       if (lasso || inkDrag) {
         const w = toWorld(p.x, p.y, view);
+        if (!extraWritingArea && lasso) {
+          w.x = Math.max(0, Math.min(g.width, w.x));
+          w.y = Math.max(0, Math.min(g.height, w.y));
+        }
         if (inkDrag) {
           const b = selectedBox!;
           inkDrag.transform = inkDrag.corner
@@ -485,7 +508,12 @@ export function InkSurface({
         current.points.push(w);
       }
       if (last) {
-        history.erase(last, w, 12 / view.scale);
+        history.erase(
+          last,
+          w,
+          12 / view.scale,
+          (s) => extraWritingArea || selectionBounds([s]).y < g.height,
+        );
         last = w;
         changed();
       }
@@ -546,6 +574,11 @@ export function InkSurface({
         (e.button !== 0 && e.button !== 5)
       )
         return;
+      if (!extraWritingArea) {
+        const p = local(e),
+          w = toWorld(p.x, p.y, view);
+        if (w.x < 0 || w.x > g.width || w.y < 0 || w.y > g.height) return;
+      }
       e.preventDefault();
       touches.clear();
       pen = e.pointerId;
@@ -618,6 +651,17 @@ export function InkSurface({
             )
           : moveImage(d.original, w.x - d.x, w.y - d.y, page.metadata);
         painter.setImagePlacement(placement);
+        if (!extraWritingArea) {
+          const next = pageGeometry({
+            ...page,
+            imagePlacement: placement,
+            extraWritingArea,
+          });
+          if (next.height !== g.height) {
+            Object.assign(g, next);
+            painter.setGeometry(g, true);
+          }
+        }
         requestPaint();
         return;
       }
@@ -853,6 +897,9 @@ export function InkSurface({
   useEffect(() => {
     actions.current.background(page.background ?? "ruled");
   }, [page.background]);
+  useEffect(() => {
+    actions.current.layout(page.extraWritingArea !== false);
+  }, [page.extraWritingArea]);
   useEffect(() => {
     actions.current.toolChanged();
   }, [tool]);

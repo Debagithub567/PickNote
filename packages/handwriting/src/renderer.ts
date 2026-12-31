@@ -61,6 +61,15 @@ export class InkRenderer {
   ) {
     this.contexts = canvases.map((c) => c.getContext("2d")!);
   }
+  private clipPage = false;
+  setGeometry(
+    value: { width: number; imageHeight: number; height: number },
+    clipPage = false,
+  ) {
+    this.geometry = value;
+    this.clipPage = clipPage;
+    this.invalidate(true);
+  }
   private imagePlacement?: {
     x: number;
     y: number;
@@ -105,10 +114,15 @@ export class InkRenderer {
   private clear(index: number) {
     const ctx = this.contexts[index],
       cv = this.canvases[index];
+    ctx.restore();
+    ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, cv.width, cv.height);
   }
   private transform(index: number, v: View) {
+    const ctx = this.contexts[index];
+    ctx.restore();
+    ctx.save();
     const d = this.ratio;
     this.contexts[index].setTransform(
       d * v.scale,
@@ -118,6 +132,11 @@ export class InkRenderer {
       d * v.x,
       d * v.y,
     );
+    if (this.clipPage) {
+      ctx.beginPath();
+      ctx.rect(0, 0, this.geometry.width, this.geometry.height);
+      ctx.clip();
+    }
   }
   private active(v: View, stroke?: Stroke) {
     if (stroke !== this.current) {
@@ -160,7 +179,7 @@ export class InkRenderer {
       ctx.lineWidth = 1;
       for (
         let y = g.imageHeight + 50;
-        this.background === "ruled" && y < g.height;
+        !this.clipPage && this.background === "ruled" && y < g.height;
         y += 40
       ) {
         ctx.beginPath();

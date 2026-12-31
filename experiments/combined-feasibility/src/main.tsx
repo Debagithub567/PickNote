@@ -8,6 +8,8 @@ import {
   type Page,
   type ImagePlacement,
   descriptorSchema,
+  pageGeometry,
+  hiddenAnnotationCount,
 } from "@picknote/notebook";
 import {
   notebookBackup,
@@ -25,6 +27,28 @@ import "./style.css";
 function App() {
   const joinParams = new URLSearchParams(location.hash.slice(1));
   const tablet = joinParams.has("session") || joinParams.has("token");
+  const [defaultExtraArea, setDefaultExtraArea] = useState(() => {
+    try {
+      return (
+        localStorage.getItem("picknote-default-extra-writing-area-v1") !== "off"
+      );
+    } catch {
+      return true;
+    }
+  });
+  const defaultExtraAreaRef = useRef(defaultExtraArea);
+  defaultExtraAreaRef.current = defaultExtraArea;
+  function changeDefaultExtraArea(value: boolean) {
+    try {
+      localStorage.setItem(
+        "picknote-default-extra-writing-area-v1",
+        value ? "on" : "off",
+      );
+      setDefaultExtraArea(value);
+    } catch {
+      setStatus("Could not save the default writing-area preference");
+    }
+  }
   const wrongHostOrigin = !tablet && location.hostname !== "localhost";
   const [, render] = useState(0),
     [logs, setLogs] = useState<string[]>([]),
@@ -135,7 +159,7 @@ function App() {
       if (resettingRef.current || epoch !== store.current.notebook.captureEpoch)
         throw Error("Notebook changed during capture; capture again");
       const creationStart = performance.now(),
-        result = await store.current.add(d, blob),
+        result = await store.current.add(d, blob, defaultExtraAreaRef.current),
         pageCreationMs = performance.now() - creationStart;
       if (!alive) throw Error("Tablet page closed before confirmation");
       if (resettingRef.current || epoch !== store.current.notebook.captureEpoch)
@@ -483,6 +507,45 @@ function App() {
     await store.current.setImagePlacement(id, placement);
     setBook({ ...store.current.notebook });
   };
+  async function changeExtraArea(value: boolean) {
+    if (
+      !page ||
+      !store.current ||
+      writingRef.current ||
+      backupBusy ||
+      exporting
+    )
+      return;
+    setBackupBusy(true);
+    try {
+      await flushInk.current?.();
+      await store.current.settled();
+      const current = store.current.notebook.pages.find(
+        (p) => p.id === page.id,
+      )!;
+      const hidden = hiddenAnnotationCount(
+        current,
+        pageGeometry({ ...current, extraWritingArea: false }).height,
+      );
+      if (
+        !value &&
+        hidden &&
+        !window.confirm(
+          `${hidden} handwritten stroke(s) will be hidden. They are preserved and return when Extra writing area is On. Hide these notes?`,
+        )
+      )
+        return;
+      await store.current.setExtraWritingArea(page.id, value);
+      setBook({ ...store.current.notebook });
+      setStatus("Extra writing area saved");
+    } catch (error) {
+      setStatus(
+        "Layout save failed; existing page preserved: " + String(error),
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  }
   async function changeBackground(value: "ruled" | "blank") {
     if (!page || !store.current || writingRef.current || backgroundSaving)
       return;
@@ -569,13 +632,29 @@ function App() {
       const n = store.current?.notebook;
       if (!n)
         throw Error("Notebook storage is not ready. Wait for Saved and retry.");
-      const result = await exportPDF(n, ({ completed, total }) => {
-        setExportStatus(
-          completed === total
-            ? `Finishing PDF · ${total} slides…`
-            : `Generating PDF · slide ${completed + 1} of ${total}…`,
-        );
-      });
+      const hiddenPages = n.pages.filter(
+        (p) => p.extraWritingArea === false && hiddenAnnotationCount(p),
+      ).length;
+      if (
+        hiddenPages &&
+        !window.confirm(
+          `Hidden handwriting on ${hiddenPages} page(s) will be omitted from this PDF. Notes remain saved. Turn Extra writing area On to include them. Export the cropped PDF?`,
+        )
+      ) {
+        setExportStatus("PDF export cancelled; hidden notes remain saved");
+        return false;
+      }
+      const result = await exportPDF(
+        n,
+        ({ completed, total }) => {
+          setExportStatus(
+            completed === total
+              ? `Finishing PDF · ${total} slides…`
+              : `Generating PDF · slide ${completed + 1} of ${total}…`,
+          );
+        },
+        { allowHiddenAnnotations: true },
+      );
       const url = URL.createObjectURL(
         new Blob([new Uint8Array(result.bytes)], { type: "application/pdf" }),
       );
@@ -825,6 +904,38 @@ function App() {
               >
                 Reset Notebook
               </button>
+              <label>
+                New slides: extra writing area{" "}
+                <select
+                  aria-label="Default extra writing area for new slides"
+                  value={defaultExtraArea ? "on" : "off"}
+                  disabled={backupBusy || exporting || writing}
+                  onChange={(e) =>
+                    changeDefaultExtraArea(e.target.value === "on")
+                  }
+                >
+                  <option value="on">On</option>
+                  <option value="off">Off</option>
+                </select>
+              </label>
+              {page && (
+                <label>
+                  Extra writing area —{" "}
+                  <select
+                    aria-label="Extra writing area"
+                    value={page.extraWritingArea === false ? "off" : "on"}
+                    disabled={
+                      writing || backupBusy || exporting || backgroundSaving
+                    }
+                    onChange={(e) =>
+                      void changeExtraArea(e.target.value === "on")
+                    }
+                  >
+                    <option value="on">On</option>
+                    <option value="off">Off</option>
+                  </select>
+                </label>
+              )}
               {page && (
                 <label>
                   Page background{" "}

@@ -154,9 +154,15 @@ export class History {
       this.onChange?.();
     }
   }
-  erase(a: Point, b: Point, r: number) {
+  erase(
+    a: Point,
+    b: Point,
+    r: number,
+    canErase: (stroke: Stroke) => boolean = () => true,
+  ) {
     const next = this.strokes.filter(
       (s) =>
+        !canErase(s) ||
         !s.points.some(
           (p, i) =>
             distance(p, a, b) <= r + s.width / 2 ||

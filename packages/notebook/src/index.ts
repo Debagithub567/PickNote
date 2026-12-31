@@ -7,6 +7,7 @@ export {
 } from "./placement";
 export type { ImagePlacement, ImageCorner } from "./placement";
 import { z } from "zod";
+import { selectionBounds } from "@picknote/handwriting/selection";
 import { validate as validateInk, type Stroke } from "@picknote/handwriting";
 export const LIMITS = {
   pages: 40,
@@ -63,6 +64,7 @@ export type Receipt = z.infer<typeof receiptSchema>;
 export type PageBackground = "ruled" | "blank";
 export const pageBackgroundSchema = z.enum(["ruled", "blank"]);
 export type Page = {
+  extraWritingArea?: boolean;
   background?: PageBackground;
   imagePlacement?: ImagePlacement;
   id: string;
@@ -87,6 +89,26 @@ export function geometry(meta: Pick<CaptureMetadata, "width" | "height">) {
     imageHeight = (width * meta.height) / meta.width;
   return { width, imageHeight, height: imageHeight + 1000 };
 }
+// Missing layout flags retain the approved slide-plus-writing-area layout.
+export function pageGeometry(
+  page: Pick<Page, "metadata" | "imagePlacement" | "extraWritingArea">,
+) {
+  const g = geometry(page.metadata);
+  if (page.extraWritingArea === false)
+    g.height =
+      (page.imagePlacement?.y ?? 0) +
+      (page.imagePlacement?.height ?? g.imageHeight);
+  return g;
+}
+export function hiddenAnnotationCount(
+  page: Page,
+  height = pageGeometry(page).height,
+) {
+  return page.strokes.filter((s) => {
+    const b = selectionBounds([s]);
+    return b.y + b.height > height + 1e-6;
+  }).length;
+}
 export function validateNotebook(value: unknown): Notebook {
   const n = value as Notebook;
   if (
@@ -109,6 +131,8 @@ export function validateNotebook(value: unknown): Notebook {
   for (const p of n.pages) {
     if (
       !p ||
+      (p.extraWritingArea !== undefined &&
+        typeof p.extraWritingArea !== "boolean") ||
       (p.background !== undefined &&
         !pageBackgroundSchema.safeParse(p.background).success) ||
       !z.uuid().safeParse(p.id).success ||

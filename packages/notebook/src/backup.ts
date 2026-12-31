@@ -89,6 +89,7 @@ export function mergeBackup(current: Notebook, incoming: Notebook): Notebook {
         sha256: v.sha256,
         strokes: v.strokes,
         background: v.background ?? "ruled",
+        extraWritingArea: v.extraWritingArea ?? true,
         imagePlacement: v.imagePlacement ?? defaultPlacement(v.metadata),
       });
     if (content(old) !== content(p))

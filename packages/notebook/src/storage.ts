@@ -96,7 +96,7 @@ export class NotebookStore {
     });
     this.notebook = next;
   }
-  add(descriptor: Descriptor, image: Blob) {
+  add(descriptor: Descriptor, image: Blob, extraWritingArea = true) {
     return this.enqueue(async () => {
       descriptorSchema.parse(descriptor);
       this.acceptCapture(descriptor);
@@ -116,6 +116,7 @@ export class NotebookStore {
         metadata: descriptor.metadata,
         sha256: descriptor.sha256,
         strokes: [],
+        extraWritingArea,
         createdAt: now,
         modifiedAt: now,
       };
@@ -163,6 +164,22 @@ export class NotebookStore {
       if (!old) throw Error("Page no longer exists");
       const now = new Date().toISOString(),
         page = { ...old, strokes: snapshot, modifiedAt: now };
+      await this.commit(
+        {
+          ...this.notebook,
+          pages: this.notebook.pages.map((p) => (p.id === id ? page : p)),
+          modifiedAt: now,
+        },
+        page,
+      );
+    });
+  }
+  setExtraWritingArea(id: string, extraWritingArea: boolean) {
+    return this.enqueue(async () => {
+      const old = this.notebook.pages.find((p) => p.id === id);
+      if (!old) throw Error("Page no longer exists");
+      const now = new Date().toISOString(),
+        page = { ...old, extraWritingArea, modifiedAt: now };
       await this.commit(
         {
           ...this.notebook,

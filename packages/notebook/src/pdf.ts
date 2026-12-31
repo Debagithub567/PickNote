@@ -1,7 +1,17 @@
 import { curvePoints, ribbon, inkRadius } from "@picknote/handwriting/curves";
-import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import {
-  geometry,
+  PDFDocument,
+  rgb,
+  StandardFonts,
+  pushGraphicsState,
+  popGraphicsState,
+  rectangle,
+  clip,
+  endPath,
+} from "pdf-lib";
+import {
+  pageGeometry,
+  hiddenAnnotationCount,
   defaultPlacement,
   validateNotebook,
   type Notebook,
@@ -9,10 +19,20 @@ import {
 export async function exportPDF(
   notebook: Notebook,
   onProgress?: (progress: { completed: number; total: number }) => void,
+  options: { allowHiddenAnnotations?: boolean } = {},
 ) {
   validateNotebook(notebook);
   if (!notebook.pages.length)
     throw Error("Capture at least one page before export");
+  if (
+    !options.allowHiddenAnnotations &&
+    notebook.pages.some(
+      (p) => p.extraWritingArea === false && hiddenAnnotationCount(p),
+    )
+  )
+    throw Error(
+      "Hidden annotations would be omitted. Turn extra writing area On or explicitly confirm the cropped export.",
+    );
   const start = performance.now(),
     pdf = await PDFDocument.create(),
     font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -23,13 +43,20 @@ export async function exportPDF(
     // Yield between pages so tablet progress text can paint during generation.
     if (onProgress)
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    const g = geometry(p.metadata),
+    const g = pageGeometry(p),
       footer = 32,
       h = g.height + footer,
       page = pdf.addPage([g.width, h]);
+    if (p.extraWritingArea === false)
+      page.pushOperators(
+        pushGraphicsState(),
+        rectangle(0, footer, g.width, g.height),
+        clip(),
+        endPath(),
+      );
     const image = await pdf.embedPng(await p.image.arrayBuffer());
     const placement = p.imagePlacement ?? defaultPlacement(p.metadata);
-    if ((p.background ?? "ruled") === "ruled") {
+    if (p.extraWritingArea !== false && (p.background ?? "ruled") === "ruled") {
       for (let y = g.imageHeight + 50; y < g.height; y += 40)
         page.drawLine({
           start: { x: 30, y: h - y },
@@ -81,6 +108,7 @@ export async function exportPDF(
         page.drawCircle({ x: b.x, y: h - b.y, size: thickness / 2, color });
       });
     }
+    if (p.extraWritingArea === false) page.pushOperators(popGraphicsState());
     page.drawText(
       `${notebook.pages.indexOf(p) + 1} | ${p.metadata.videoId} @ ${p.metadata.videoTimeSeconds.toFixed(3)}s`,
       { x: 20, y: 10, size: 12, font, color: rgb(0.15, 0.2, 0.3) },
