@@ -52,6 +52,21 @@ const test = base.extend<{
     await context.close();
   },
 });
+async function activateWidget(context: BrowserContext, page: Page) {
+  const worker =
+    context.serviceWorkers()[0] ??
+    (await context.waitForEvent("serviceworker"));
+  await expect(page.locator("[data-picknote-s2]")).toHaveCount(1);
+  await page.bringToFront();
+  await worker.evaluate(async () => {
+    const chrome = (globalThis as any).chrome;
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      lastFocusedWindow: true,
+    });
+    await chrome.tabs.sendMessage(tab.id, { type: "s2-toggle-widget" });
+  });
+}
 async function open(context: BrowserContext) {
   const host = await context.newPage();
   await host.goto("/");
@@ -67,6 +82,8 @@ async function open(context: BrowserContext) {
   await lecture.waitForFunction(
     () => document.querySelector("video")!.readyState >= 2,
   );
+  await expect(lecture.locator("[data-picknote-s2]")).toBeHidden();
+  await activateWidget(context, lecture);
   await lecture.locator("[data-picknote-s2] .brand").click();
   await expect(lecture.locator("[data-picknote-s2] .pick")).toBeVisible();
   return { host, lecture };
@@ -1032,6 +1049,7 @@ test("floating widget stays compact, drags across the viewport, persists and tra
   await lecture.waitForFunction(
     () => document.querySelector("video")!.readyState >= 2,
   );
+  await activateWidget(context, lecture);
   const widget = lecture.locator("[data-picknote-s2]"),
     brand = widget.locator(".brand"),
     handle = widget.locator(".handle");
@@ -1096,6 +1114,7 @@ test("floating widget stays compact, drags across the viewport, persists and tra
   await lecture.evaluate(() => window.scrollTo(0, 0));
   const before = (await widget.boundingBox())!;
   await lecture.reload();
+  await activateWidget(context, lecture);
   await expect(brand).toBeVisible();
   await expect
     .poll(
@@ -1162,6 +1181,7 @@ test("floating widget stays compact, drags across the viewport, persists and tra
     ),
   );
   await lecture.reload();
+  await activateWidget(context, lecture);
   await expect(brand).toBeVisible();
   await expect
     .poll(async () => {
@@ -2364,4 +2384,341 @@ test("reset storage barrier serializes pending writes, rejects stale saves/deliv
   expect(result.intact).toBe(true);
   expect(result.durable).toBe(true);
   expect(result.stale).toContain("Page no longer exists");
+});
+
+test("on-demand activation stays tab-local through SPA/fullscreen, hides without cancelling delivery, and never duplicates", async ({
+  context,
+}) => {
+  const { host, lecture } = await open(context);
+  const tablet = await pair(context, host);
+  const widget = lecture.locator("[data-picknote-s2]");
+  const other = await context.newPage();
+  await other.goto("http://127.0.0.1:5180/watch?v=abcdefghijk&tab=other");
+  await expect(other.locator("[data-picknote-s2]")).toHaveCount(1);
+  await expect(other.locator("[data-picknote-s2]")).toBeHidden();
+  await activateWidget(context, lecture); // toolbar toggles expanded widget off
+  await expect(widget).toBeHidden();
+  await lecture.evaluate(() => {
+    history.pushState({}, "", "/watch?v=ijklmnopqrs");
+    document.dispatchEvent(new Event("yt-navigate-finish"));
+  });
+  await expect(widget).toBeHidden();
+  await lecture
+    .locator("#movie_player")
+    .evaluate((el) => el.requestFullscreen());
+  await expect(widget).toBeHidden();
+  await activateWidget(context, lecture);
+  await expect(widget).toBeVisible();
+  await expect(widget.locator(".pick")).toBeVisible(); // expansion is independent
+  await lecture.evaluate(() => {
+    history.pushState({}, "", "/watch?v=abcdefghijk&spa=active");
+    document.dispatchEvent(new Event("yt-navigate-finish"));
+  });
+  await expect(widget).toBeVisible();
+  await expect
+    .poll(() =>
+      lecture.evaluate(() =>
+        document.fullscreenElement?.contains(
+          document.querySelector("[data-picknote-s2]"),
+        ),
+      ),
+    )
+    .toBe(true);
+  await widget.getByRole("button", { name: "Hide PickNote widget" }).click();
+  await lecture.evaluate(() => document.exitFullscreen());
+  await expect(widget).toBeHidden();
+  await activateWidget(context, lecture);
+  await expect(widget).toBeVisible();
+  await expect(other.locator("[data-picknote-s2]")).toBeHidden();
+  const worker = context.serviceWorkers()[0];
+  const cdp = await context.newCDPSession(lecture);
+  const worlds: any[] = [];
+  cdp.on("Runtime.executionContextCreated", (event) =>
+    worlds.push(event.context),
+  );
+  await cdp.send("Runtime.enable");
+  await cdp.send("Runtime.disable");
+  await cdp.send("Runtime.enable");
+  const world = worlds.find(
+    (w) =>
+      w.origin === new URL(worker.url()).origin ||
+      w.name === new URL(worker.url()).hostname ||
+      w.name.includes("PickNote combined"),
+  );
+  expect(world).toBeTruthy();
+  const code = await readFile(
+    resolve("test-results-combined/extension/content.js"),
+    "utf8",
+  );
+  for (let i = 0; i < 3; i++)
+    await cdp.send("Runtime.evaluate", {
+      contextId: world.id,
+      expression: code,
+      awaitPromise: true,
+    });
+  await cdp.detach();
+  await expect(widget).toHaveCount(1);
+  await expect(widget).toBeVisible();
+  // Hold delivery at the host, then hide while the existing capture is in flight.
+  await host.evaluate(() => {
+    const original = window.fetch;
+    (window as any).releaseWidgetCapture = () => {};
+    window.fetch = async (...args) => {
+      if (typeof args[0] === "string" && args[0].startsWith("data:image/png")) {
+        (window as any).widgetCaptureHeld = true;
+        await new Promise<void>((resolve) => {
+          (window as any).releaseWidgetCapture = resolve;
+        });
+      }
+      return original(...args);
+    };
+  });
+  await widget.locator(".pick").click();
+  await expect(widget.locator("[role=status]")).toContainText(
+    "delivering to tablet",
+  );
+  await expect
+    .poll(() => host.evaluate(() => (window as any).widgetCaptureHeld))
+    .toBe(true);
+  await widget.getByRole("button", { name: "Hide PickNote widget" }).click();
+  await host.evaluate(() => (window as any).releaseWidgetCapture());
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await expect(host.getByTestId("peer-state")).toHaveText("connected");
+  await expect(tablet.getByTestId("peer-state")).toHaveText("connected");
+  await expect(widget).toBeHidden();
+  await activateWidget(context, lecture);
+  await expect(widget.locator("[role=status]")).toContainText(
+    "Saved on tablet",
+  );
+  await expect(widget).toHaveCount(1);
+  await lecture.reload();
+  await expect(widget).toHaveCount(1);
+  await expect(widget).toBeHidden();
+});
+
+test("extra writing area toggles preserve annotations, warn before hiding, and retain on-slide pen/eraser/lasso history", async ({
+  context,
+}) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await tablet.setViewportSize({ width: 1280, height: 1400 });
+  await pick(lecture, 1);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  const layout = tablet.getByLabel("Extra writing area", { exact: true });
+  await expect(layout).toHaveValue("on");
+  await tablet.getByLabel("Color", { exact: true }).fill("#ff0000");
+  await stroke(tablet, 120);
+  await stroke(tablet, 500);
+  await savedInk(tablet, 2);
+  await selectButton(tablet, "Select/Move image");
+  const resize = await tablet
+    .getByRole("button", { name: "Resize image se", exact: true })
+    .boundingBox();
+  await tablet.mouse.move(
+    resize!.x + resize!.width / 2,
+    resize!.y + resize!.height / 2,
+  );
+  await tablet.mouse.down();
+  await tablet.mouse.move(
+    resize!.x + resize!.width / 2 - 100,
+    resize!.y + resize!.height / 2 - 56.25,
+    { steps: 4 },
+  );
+  await tablet.mouse.up();
+  await expect
+    .poll(async () => (await pages(tablet))[0].imagePlacement?.width)
+    .toBeLessThan(1000);
+  await expect(tablet.getByTestId("ink-status")).toHaveText(
+    "Saved to IndexedDB",
+  );
+  await selectButton(tablet, "Pen");
+  const original = (await pages(tablet))[0];
+  const point =
+    original.strokes[1].points[
+      Math.floor(original.strokes[1].points.length / 2)
+    ];
+  const visibleInk = () =>
+    tablet
+      .getByTestId("surface")
+      .locator("canvas")
+      .nth(1)
+      .evaluate((el, p) => {
+        const cv = el as HTMLCanvasElement,
+          r = cv.getBoundingClientRect(),
+          ctx = cv.getContext("2d")!;
+        const data = ctx.getImageData(
+          Math.round(((15 + p.x * 0.65) * cv.width) / r.width) - 2,
+          Math.round(((15 + p.y * 0.65) * cv.height) / r.height) - 2,
+          5,
+          5,
+        ).data;
+        return Array.from(data).some((v, i) => i % 4 === 3 && v > 0);
+      }, point);
+  await expect.poll(visibleInk).toBe(true);
+  tablet.once("dialog", (d) => d.dismiss());
+  await layout.selectOption("off");
+  await expect(layout).toBeEnabled();
+  await expect(layout).toHaveValue("on");
+  expect((await pages(tablet))[0].strokes).toEqual(original.strokes);
+  tablet.once("dialog", (d) => d.accept());
+  await layout.selectOption("off");
+  await expect
+    .poll(async () => (await pages(tablet))[0].extraWritingArea)
+    .toBe(false);
+  await expect.poll(visibleInk).toBe(false);
+  expect((await pages(tablet))[0].imagePlacement).toEqual(
+    original.imagePlacement,
+  );
+  expect((await pages(tablet))[0].strokes).toEqual(original.strokes);
+  await stroke(tablet, 220);
+  await savedInk(tablet, 3);
+  await selectButton(tablet, "Undo");
+  await savedInk(tablet, 2);
+  await selectButton(tablet, "Redo");
+  await savedInk(tablet, 3);
+  await selectButton(tablet, "Eraser");
+  await selectionGesture(tablet, [
+    { x: 100, y: 220 },
+    { x: 200, y: 245 },
+  ]);
+  await savedInk(tablet, 2);
+  await selectButton(tablet, "Undo");
+  await savedInk(tablet, 3);
+  await selectButton(tablet, "Lasso");
+  await selectionGesture(tablet, [
+    { x: 80, y: 100 },
+    { x: 240, y: 100 },
+    { x: 240, y: 165 },
+    { x: 80, y: 165 },
+    { x: 80, y: 100 },
+  ]);
+  await expect(tablet.getByTestId("selection-count")).toHaveText("1 selected");
+  await selectButton(tablet, "Duplicate");
+  await savedInk(tablet, 4);
+  await selectButton(tablet, "Undo");
+  await savedInk(tablet, 3);
+  await layout.selectOption("on");
+  await expect(layout).toBeEnabled();
+  await expect.poll(visibleInk).toBe(true);
+  expect((await pages(tablet))[0].strokes.slice(0, 2)).toEqual(
+    original.strokes,
+  );
+  tablet.once("dialog", (d) => d.accept());
+  await layout.selectOption("off");
+  await expect(layout).toBeEnabled();
+  await tablet.reload();
+  expect((await pages(tablet))[0].imagePlacement).toEqual(
+    original.imagePlacement,
+  );
+  await expect(layout).toHaveValue("off");
+  expect((await pages(tablet))[0].strokes.slice(0, 2)).toEqual(
+    original.strokes,
+  );
+  await layout.selectOption("on");
+  await expect(layout).toBeEnabled();
+  await expect.poll(visibleInk).toBe(true);
+});
+
+test("extra writing area defaults apply only to new captures and PDF clips hidden ink after warning", async ({
+  context,
+}, info) => {
+  const { host, lecture } = await open(context),
+    tablet = await pair(context, host);
+  await tablet.setViewportSize({ width: 1280, height: 1400 });
+  await pick(lecture, 1);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 1");
+  await tablet.getByLabel("Color", { exact: true }).fill("#ff0000");
+  await stroke(tablet, 500);
+  await stroke(tablet, 380); // Crosses the slide edge: PDF must clip ink above its footer.
+  await savedInk(tablet, 2);
+  const original = (await pages(tablet))[0];
+  await tablet
+    .getByLabel("Default extra writing area for new slides")
+    .selectOption("off");
+  await expect(
+    tablet.getByLabel("Extra writing area", { exact: true }),
+  ).toHaveValue("on");
+  await pick(lecture, 2);
+  await expect(tablet.getByTestId("page-count")).toHaveText("Page 1 of 2");
+  await selectButton(tablet, "Latest slide");
+  await expect(
+    tablet.getByLabel("Extra writing area", { exact: true }),
+  ).toHaveValue("off");
+  expect(
+    (await pages(tablet)).find((p) => p.id === original.id).extraWritingArea,
+  ).toBe(true);
+  await selectButton(tablet, "Previous page");
+  tablet.once("dialog", (d) => d.accept());
+  await tablet
+    .getByLabel("Extra writing area", { exact: true })
+    .selectOption("off");
+  await expect(
+    tablet.getByLabel("Extra writing area", { exact: true }),
+  ).toBeEnabled();
+  tablet.once("dialog", (d) => d.dismiss());
+  await selectButton(tablet, "Export PDF");
+  await expect(tablet.getByTestId("export-status")).toContainText("cancelled");
+  expect(
+    (await pages(tablet)).find((p) => p.id === original.id).strokes,
+  ).toEqual(original.strokes);
+  tablet.once("dialog", (d) => d.accept());
+  const event = tablet.waitForEvent("download");
+  await selectButton(tablet, "Export PDF");
+  const file = await event,
+    path = info.outputPath("cropped-layout.pdf");
+  await file.saveAs(path);
+  const { renderer, result } = await renderedPDF(context, await readFile(path));
+  expect(result).toHaveLength(2);
+  const cropped = await renderer
+    .locator("canvas")
+    .first()
+    .evaluate((el) => {
+      const c = el as HTMLCanvasElement,
+        data = c
+          .getContext("2d")!
+          .getImageData(0, 564, c.width, c.height - 564).data;
+      let red = 0;
+      for (let i = 0; i < data.length; i += 4)
+        if (data[i] > 180 && data[i + 1] < 80 && data[i + 2] < 80) red++;
+      return { height: c.height, red };
+    });
+  expect(cropped.height).toBe(594);
+  expect(cropped.red).toBe(0);
+  await renderer.close();
+  await tablet.reload();
+  await expect(
+    tablet.getByLabel("Default extra writing area for new slides"),
+  ).toHaveValue("off");
+  await expect(
+    tablet.getByLabel("Extra writing area", { exact: true }),
+  ).toHaveValue("off");
+  expect(
+    (await pages(tablet)).find((p) => p.id === original.id).strokes,
+  ).toEqual(original.strokes);
+  await tablet
+    .getByLabel("Extra writing area", { exact: true })
+    .selectOption("on");
+  await expect(
+    tablet.getByLabel("Extra writing area", { exact: true }),
+  ).toBeEnabled();
+  const expandedEvent = tablet.waitForEvent("download");
+  await selectButton(tablet, "Export PDF");
+  const expandedFile = await expandedEvent,
+    expandedPath = info.outputPath("expanded-layout.pdf");
+  await expandedFile.saveAs(expandedPath);
+  const expanded = await renderedPDF(context, await readFile(expandedPath));
+  const red = await expanded.renderer
+    .locator("canvas")
+    .first()
+    .evaluate((el) => {
+      const c = el as HTMLCanvasElement,
+        d = c
+          .getContext("2d")!
+          .getImageData(0, 600, c.width, c.height - 600).data;
+      return Array.from(d).some(
+        (v, i) => i % 4 === 0 && v > 180 && d[i + 1] < 80 && d[i + 2] < 80,
+      );
+    });
+  expect(red).toBe(true);
+  await expanded.renderer.close();
 });

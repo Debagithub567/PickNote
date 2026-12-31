@@ -176,3 +176,33 @@ it("rejects navigation to an unrelated active page before attempting recovery", 
   expect(state.execute).not.toHaveBeenCalled();
   expect(state.capture).not.toHaveBeenCalled();
 });
+
+it("toolbar activation toggles only the clicked YouTube tab and never captures", async () => {
+  await import("./background");
+  state.onClicked.mock.calls[0][0](tab);
+  await vi.waitFor(() =>
+    expect(state.message).toHaveBeenCalledWith(tab.id, {
+      type: "s2-toggle-widget",
+    }),
+  );
+  expect(state.capture).not.toHaveBeenCalled();
+  expect(state.execute).not.toHaveBeenCalled();
+});
+it("toolbar recovers a missing content listener before toggling without taking a screenshot", async () => {
+  state.message
+    .mockRejectedValueOnce(Error("No listener"))
+    .mockRejectedValueOnce(Error("No listener"));
+  const { toggleWidget } = await import("./background");
+  await toggleWidget(tab);
+  expect(state.execute).toHaveBeenCalledOnce();
+  expect(state.message).toHaveBeenCalledWith(tab.id, {
+    type: "s2-toggle-widget",
+  });
+  expect(state.capture).not.toHaveBeenCalled();
+});
+it("toolbar ignores unrelated sites and does not broadcast visibility", async () => {
+  const { toggleWidget } = await import("./background");
+  await toggleWidget({ ...tab, url: "https://unrelated.test/" });
+  expect(state.message).not.toHaveBeenCalled();
+  expect(state.execute).not.toHaveBeenCalled();
+});

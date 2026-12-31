@@ -136,3 +136,21 @@ describe("handwriting model", () => {
     expect(h.strokes).toHaveLength(1000);
   });
 });
+
+it("keeps protected hidden strokes when erasing and retains undo/redo", () => {
+  const h = new History(),
+    visible = stroke(),
+    hidden = stroke();
+  h.replace([visible, hidden]);
+  h.erase(
+    { x: 10, y: 10, p: 1 },
+    { x: 100, y: 10, p: 1 },
+    12,
+    (s) => s === visible,
+  );
+  expect(h.strokes).toEqual([hidden]);
+  h.undo();
+  expect(h.strokes).toHaveLength(2);
+  h.redo();
+  expect(h.strokes).toEqual([hidden]);
+});

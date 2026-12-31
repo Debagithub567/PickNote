@@ -4,6 +4,10 @@ import type { Stroke } from "./index";
 function setup() {
   const contexts = Array.from({ length: 3 }, () => ({
     setTransform: vi.fn(),
+    save: vi.fn(),
+    restore: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
     clearRect: vi.fn(),
     fillRect: vi.fn(),
     drawImage: vi.fn(),
@@ -108,4 +112,23 @@ it("background switching changes only the paper and retains the active/committed
   renderer.setBackground("ruled");
   renderer.paint(view, [stroke]);
   expect(contexts[0].stroke).toHaveBeenCalledTimes(24);
+});
+
+it("clips cropped page layers and clears old clips before restoring the writing area", () => {
+  const { renderer, contexts } = setup();
+  renderer.setGeometry(
+    { width: 1000, imageHeight: 562.5, height: 562.5 },
+    true,
+  );
+  renderer.paint(view, [stroke]);
+  expect(contexts[0].rect).toHaveBeenCalledWith(0, 0, 1000, 562.5);
+  expect(contexts[1].clip).toHaveBeenCalled();
+  contexts.forEach((ctx) => ctx.clip.mockClear());
+  renderer.setGeometry({ width: 1000, imageHeight: 562.5, height: 1562.5 });
+  renderer.paint(view, [stroke]);
+  contexts.forEach((ctx) => {
+    expect(ctx.restore).toHaveBeenCalled();
+    expect(ctx.clip).not.toHaveBeenCalled();
+  });
+  expect(contexts[0].fillRect).toHaveBeenLastCalledWith(0, 0, 1000, 1562.5);
 });

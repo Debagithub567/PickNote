@@ -10,6 +10,8 @@ import { type AppMessage } from "@picknote/shared-types";
 import {
   blankNotebook,
   geometry,
+  pageGeometry,
+  hiddenAnnotationCount,
   validateNotebook,
   type Descriptor,
 } from "./index";
@@ -364,4 +366,87 @@ it("reset synchronization requires a matching acknowledgement and closes outstan
   const pending = delivery.waitNotebookState();
   delivery.close();
   await expect(pending).rejects.toThrow("connection interrupted");
+});
+
+it("extra writing area preserves legacy geometry, validates flags and fits transformed slides", async () => {
+  const { blob, d } = await capture(),
+    now = new Date().toISOString();
+  const page = {
+    id: d.id,
+    image: blob,
+    metadata: d.metadata,
+    sha256: d.sha256,
+    strokes: [],
+    createdAt: now,
+    modifiedAt: now,
+  };
+  const g = geometry(d.metadata);
+  expect(pageGeometry(page)).toEqual(g);
+  expect(pageGeometry({ ...page, extraWritingArea: true })).toEqual(g);
+  expect(pageGeometry({ ...page, extraWritingArea: false }).height).toBe(
+    g.imageHeight,
+  );
+  expect(
+    pageGeometry({
+      ...page,
+      extraWritingArea: false,
+      imagePlacement: { x: 0, y: 100, width: 1000, height: g.imageHeight },
+    }).height,
+  ).toBe(g.imageHeight + 100);
+  expect(
+    pageGeometry({
+      ...page,
+      extraWritingArea: false,
+      imagePlacement: { x: 0, y: 0, width: 400, height: 225 },
+    }).height,
+  ).toBe(225);
+  const book = {
+    ...blankNotebook(),
+    pages: [{ ...page, extraWritingArea: "off" }],
+  };
+  expect(() => validateNotebook(book)).toThrow("page");
+});
+it("cropped PDF requires acknowledgement for hidden pressure ink and preserves all stored annotations", async () => {
+  const { blob, d } = await capture(),
+    now = new Date().toISOString(),
+    book = blankNotebook();
+  const strokes = [
+    {
+      rendering: "continuous-v1" as const,
+      color: "#ff0000",
+      width: 8,
+      points: [
+        { x: 100, y: 750, p: 0.2 },
+        { x: 200, y: 800, p: 0.8 },
+      ],
+    },
+  ];
+  book.pages = [
+    {
+      id: d.id,
+      image: blob,
+      metadata: d.metadata,
+      sha256: d.sha256,
+      strokes,
+      createdAt: now,
+      modifiedAt: now,
+      extraWritingArea: false,
+    },
+  ];
+  expect(hiddenAnnotationCount(book.pages[0])).toBe(1);
+  const original = structuredClone(strokes);
+  await expect(exportPDF(book)).rejects.toThrow("Hidden annotations");
+  const cropped = await exportPDF(book, undefined, {
+    allowHiddenAnnotations: true,
+  });
+  expect((await PDFDocument.load(cropped.bytes)).getPage(0).getHeight()).toBe(
+    geometry(d.metadata).imageHeight + 32,
+  );
+  expect(book.pages[0].strokes).toEqual(original);
+  book.pages[0].extraWritingArea = true;
+  expect(hiddenAnnotationCount(book.pages[0])).toBe(0);
+  const expanded = await exportPDF(book);
+  expect((await PDFDocument.load(expanded.bytes)).getPage(0).getHeight()).toBe(
+    geometry(d.metadata).height + 32,
+  );
 });

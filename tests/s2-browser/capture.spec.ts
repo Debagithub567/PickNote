@@ -43,10 +43,12 @@ const test = base.extend<{
       (await extension.waitForEvent("serviceworker"));
     await use(worker);
   },
-  lecture: async ({ extension }, use) => {
+  lecture: async ({ extension, worker }, use) => {
     const page = await extension.newPage();
     await page.goto("http://127.0.0.1:5180/watch?v=abcdefghijk");
     await loaded(page);
+    const t = await tab(worker);
+    await message(worker, t.id, { type: "s2-toggle-widget" });
     await page.locator("[data-picknote-s2] .brand").click();
     await expect(page.locator("[data-picknote-s2] .pick")).toBeVisible();
     await use(page);
@@ -530,6 +532,8 @@ test("successful direct capture and content initialization clear stale badges", 
   await expect.poll(badge).toBe("");
   await setError();
   await page.reload();
+  await expect(page.locator("[data-picknote-s2]")).toHaveCount(1);
+  await message(worker, t.id, { type: "s2-toggle-widget" });
   await page.locator("[data-picknote-s2] .brand").click();
   await expect(page.locator("[data-picknote-s2] .pick")).toBeVisible();
   await expect.poll(badge).toBe("");

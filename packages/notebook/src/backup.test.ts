@@ -50,6 +50,9 @@ it("round-trips a legacy notebook with original image bytes and ink, and rejects
   );
   expect(restored.pages[0].imagePlacement).toBeUndefined();
   expect(mergeBackup(book, restored).pages).toHaveLength(1);
+  const layoutConflict = structuredClone(restored);
+  layoutConflict.pages[0].extraWritingArea = false;
+  expect(() => mergeBackup(book, layoutConflict)).toThrow("conflicts");
   const conflict = structuredClone(restored);
   conflict.pages[0].background = "blank";
   expect(() => mergeBackup(book, conflict)).toThrow("conflicts");
@@ -59,12 +62,14 @@ it("round-trips a legacy notebook with original image bytes and ink, and rejects
   await expect(
     readNotebookBackup(new Blob([JSON.stringify(corrupt)])),
   ).rejects.toThrow("integrity");
+  book.pages[0].extraWritingArea = false;
   book.pages[0].background = "blank";
   book.pages[0].imagePlacement = { x: 100, y: 200, width: 400, height: 225 };
   book.pages[0].strokes = [
     { color: "#123456", width: 4, points: [{ x: 100, y: 100, p: 0.3 }] },
   ];
   const placed = await readNotebookBackup(await notebookBackup(book));
+  expect(placed.pages[0].extraWritingArea).toBe(false);
   expect(placed.pages[0].background).toBe("blank");
   expect(placed.pages[0].imagePlacement).toEqual(book.pages[0].imagePlacement);
   expect(placed.pages[0].strokes).toEqual(book.pages[0].strokes);
