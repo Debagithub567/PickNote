@@ -1,5 +1,13 @@
 # S0 feasibility test results
 
+## Optional extra writing area follow-up — 2026-12-31
+
+Added per-page On/Off layout and a remembered future-capture default. Existing/missing flags retain On. Hidden strokes/placements persist without migration; UI warnings guard hiding/PDF omission, and PDF clips each selected layout. No connection, signaling or reset synchronization changes. Focused unit **47/47**, new Chromium layout/PDF workflows **2/2**, existing image/lasso-zoom/reset workflows **3/3**, typecheck, combined rebuild and HTTPS restart **PASS**. No full-suite rerun. [Actual results, corrected assertions, limitations and physical retest](COMBINED-TEST-RESULTS.md#optional-extra-writing-area--2026-12-31). User-approved lasso **13/13** remains recorded; new layout, Reset and extension activation await physical acceptance. No S3, commit or push.
+
+## Extension activation follow-up — 2026-12-31
+
+On-demand widget visibility is limited to shared extension scripts/build metadata and regression tests. No S0 signaling, notebook storage, handwriting, connection or Reset implementation changes. Unit **103/103**, shared S2 Chromium **12/12**, focused combined widget/lasso/reset **7/7**, real reset server-restart **1/1**, typecheck/build/formatting **PASS**. Rebuilt extension **0.1.2** and restarted the existing HTTPS app for physical testing. [Actual commands, corrections, reload instructions and pending hardware checks](COMBINED-TEST-RESULTS.md). User-reported lasso **13/13 physically approved**; Reset and new activation behavior await physical approval. No S3, commit or push.
+
 ## Reset Notebook follow-up — 2026-12-30
 
 The user approves **13/13 lasso physical tests**. Reset Notebook adds explicit counted confirmation, export failure protection, atomic notebook-only deletion and persisted capture-generation barriers over the existing WebRTC control channel, preserving settings and pairing. No S0 signaling/image-transport change. Final unit **100/100**, combined Chromium **29/29**, focused Brave reset/lasso **5/5**, real server restart/reset persistence **1/1**, typecheck and root build **PASS**. [Full results and final startup evidence](COMBINED-TEST-RESULTS.md); [reset limitations and physical retest](../RESET-NOTEBOOK.md). Reset and existing deferred hardware/network checks remain pending. No S3, commit or push.
